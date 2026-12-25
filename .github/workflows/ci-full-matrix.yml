@@ -1,0 +1,97 @@
+name: SwiftBird Full-Stack CI Matrix
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  go-services:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+      - name: Test control-plane
+        working-directory: services/control-plane
+        run: go test -race -v ./...
+      - name: Test node-agent
+        working-directory: services/node-agent
+        run: go test -race -v ./...
+      - name: Build libbox-bridge
+        working-directory: core/libbox-bridge
+        run: go build ./cmd/swiftbird-core
+
+  web-matrix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Install and build all 3 Web apps
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @swiftbird/admin build
+          pnpm --filter @swiftbird/agent build
+          pnpm --filter @swiftbird/portal build
+
+  flutter-and-android-play-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Flutter analyze & test
+        working-directory: apps/client-flutter
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+      - name: Verify Google Play API >= 36 and 16KB config compliance
+        run: |
+          grep -q 'applicationId = "com.hfdq.swiftbird"' apps/client-flutter/android/app/build.gradle.kts
+          grep -q "compileSdk = 36" apps/client-flutter/android/app/build.gradle.kts
+          grep -q "targetSdk = 36" apps/client-flutter/android/app/build.gradle.kts
+          grep -q 'extractNativeLibs="false"' apps/client-flutter/android/app/src/main/AndroidManifest.xml
+          grep -q "PAGE_ALIGNMENT_16K" apps/client-flutter/android/bundle-config-16k.json
+
+  windows-desktop-build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Build swiftbird-core.exe
+        run: powershell -ExecutionPolicy Bypass -File core/libbox-bridge/scripts/build-win.ps1
+      - name: Build Flutter Windows Release
+        working-directory: apps/client-flutter
+        run: |
+          flutter pub get
+          flutter build windows --release
+
+  macos-ios-build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Build macOS & iOS (no-codesign CI verification)
+        working-directory: apps/client-flutter
+        run: |
+          flutter pub get
+          flutter build macos --release
+          flutter build ios --release --no-codesign

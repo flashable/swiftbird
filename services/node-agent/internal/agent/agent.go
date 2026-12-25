@@ -1,0 +1,499 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os/exec"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+type Config struct {
+	ControlPlaneURL   string
+	NodeUID           string
+	AgentSecret       string
+	HeartbeatInterval time.Duration
+	SingBoxBin        string
+	RealityPrivKey    string
+	DryRun            bool
+}
+
+type EphemeralCredential struct {
+	SessionID string    `json:"session_id"`
+	UserID    uint      `json:"user_id"`
+	DeviceUID string    `json:"device_uid"`
+	NodeUID   string    `json:"node_uid"`
+	UUID      string    `json:"uuid"`
+	Password  string    `json:"password"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+type ProtocolEndpoint struct {
+	Priority       int    `json:"priority"`
+	Protocol       string `json:"protocol"`
+	Port           int    `json:"port"`
+	SNI            string `json:"sni,omitempty"`
+	RealityPubKey  string `json:"reality_pub_key,omitempty"`
+	RealityShortID string `json:"reality_short_id,omitempty"`
+	WSPath         string `json:"ws_path,omitempty"`
+	ObfsPassword   string `json:"obfs_password,omitempty"`
+}
+
+type AuditRule struct {
+	ID          uint   `json:"id"`
+	Name        string `json:"name"`
+	PatternType string `json:"pattern_type"`
+	Pattern     string `json:"pattern"`
+	Action      string `json:"action"`
+}
+
+type HeartbeatResponse struct {
+	NodeUID           string                `json:"node_uid"`
+	EndpointsJSON     string                `json:"endpoints_json"`
+	ActiveCredentials []EphemeralCredential `json:"active_credentials"`
+	KickSessionIDs    []string              `json:"kick_session_ids"`
+	AuditRules        []AuditRule           `json:"audit_rules"`
+	ServerTime        int64                 `json:"server_time"`
+}
+
+type TrafficRecord struct {
+	UserID        uint  `json:"user_id"`
+	UploadBytes   int64 `json:"upload_bytes"`
+	DownloadBytes int64 `json:"download_bytes"`
+}
+
+type connTrafficSnapshot struct {
+	userID uint
+	up     int64
+	down   int64
+}
+
+type Runner struct {
+	cfg            Config
+	client         *http.Client
+	mu             sync.Mutex
+	lastConfigHash string
+	activeSessions map[string]EphemeralCredential
+	connSeen       map[string]connTrafficSnapshot
+	clashAPIAddr   string
+	cmd            *exec.Cmd
+}
+
+func NewRunner(cfg Config) *Runner {
+	if cfg.HeartbeatInterval <= 0 {
+		cfg.HeartbeatInterval = 3 * time.Second
+	}
+	return &Runner{
+		cfg:            cfg,
+		client:         &http.Client{Timeout: 8 * time.Second},
+		activeSessions: make(map[string]EphemeralCredential),
+		connSeen:       make(map[string]connTrafficSnapshot),
+		clashAPIAddr:   "http://127.0.0.1:9090",
+	}
+}
+
+func (r *Runner) Run(ctx context.Context) error {
+	log.Printf("[node-agent] starting node=%s control_plane=%s dry_run=%v",
+		r.cfg.NodeUID, r.cfg.ControlPlaneURL, r.cfg.DryRun)
+
+	if err := r.SyncOnce(ctx); err != nil {
+		log.Printf("[node-agent] initial sync warning: %v", err)
+	}
+
+	ticker := time.NewTicker(r.cfg.HeartbeatInterval)
+	defer ticker.Stop()
+	defer r.stopSingBox()
+
+	for {
+		select {
+		case <-ctx.Done():
+			log.Printf("[node-agent] shutting down node=%s", r.cfg.NodeUID)
+			return nil
+		case <-ticker.C:
+			if err := r.SyncOnce(ctx); err != nil {
+				log.Printf("[node-agent] heartbeat error: %v", err)
+			}
+		}
+	}
+}
+
+func (r *Runner) SyncOnce(ctx context.Context) error {
+	// Flush live traffic deltas before heartbeat & potential sing-box reload
+	if !r.cfg.DryRun {
+		r.collectAndReportTraffic(ctx)
+	}
+
+	r.mu.Lock()
+	onlineCount := len(r.activeSessions)
+	r.mu.Unlock()
+
+	payload := map[string]any{
+		"node_uid":     r.cfg.NodeUID,
+		"load_percent": min(100, 10+onlineCount*2),
+		"online_users": onlineCount,
+		"health_score": 98,
+	}
+	body, _ := json.Marshal(payload)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.cfg.ControlPlaneURL+"/api/v1/agent/heartbeat", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Agent-Token", r.cfg.AgentSecret)
+
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("heartbeat HTTP %d: %s", resp.StatusCode, string(raw))
+	}
+
+	var hb HeartbeatResponse
+	if err := json.NewDecoder(resp.Body).Decode(&hb); err != nil {
+		return fmt.Errorf("decode heartbeat response: %w", err)
+	}
+
+	if len(hb.KickSessionIDs) > 0 {
+		log.Printf("[node-agent] kicking %d revoked sessions: %v", len(hb.KickSessionIDs), hb.KickSessionIDs)
+	}
+
+	serverCfgBytes, err := BuildSingBoxServerConfig(hb.EndpointsJSON, hb.ActiveCredentials, hb.AuditRules, r.cfg.RealityPrivKey)
+	if err != nil {
+		return fmt.Errorf("build sing-box server config: %w", err)
+	}
+
+	sum := sha256.Sum256(serverCfgBytes)
+	hash := hex.EncodeToString(sum[:])
+
+	r.mu.Lock()
+	nextSessions := make(map[string]EphemeralCredential, len(hb.ActiveCredentials))
+	for _, c := range hb.ActiveCredentials {
+		nextSessions[c.SessionID] = c
+	}
+	r.activeSessions = nextSessions
+	changed := hash != r.lastConfigHash || len(hb.KickSessionIDs) > 0
+	r.lastConfigHash = hash
+	r.mu.Unlock()
+
+	if changed {
+		if !r.cfg.DryRun && r.cmd != nil {
+			r.collectAndReportTraffic(ctx)
+		}
+		log.Printf("[node-agent] config updated (active_creds=%d, hash=%s)", len(hb.ActiveCredentials), hash[:12])
+		if err := r.reloadSingBox(ctx, serverCfgBytes); err != nil {
+			log.Printf("[node-agent] sing-box reload warning: %v", err)
+		}
+	}
+	return nil
+}
+
+func parseUserIDFromName(name string) uint {
+	if !strings.HasPrefix(name, "u") {
+		return 0
+	}
+	rest := name[1:]
+	if idx := strings.IndexByte(rest, ':'); idx > 0 {
+		rest = rest[:idx]
+	}
+	uid, err := strconv.ParseUint(rest, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return uint(uid)
+}
+
+func (r *Runner) collectAndReportTraffic(ctx context.Context) {
+	if r.clashAPIAddr == "" {
+		return
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, r.clashAPIAddr+"/connections", nil)
+	if err != nil {
+		return
+	}
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return
+	}
+	var payload struct {
+		Connections []struct {
+			ID       string `json:"id"`
+			Upload   int64  `json:"upload"`
+			Download int64  `json:"download"`
+			Metadata struct {
+				User string `json:"user"`
+			} `json:"metadata"`
+		} `json:"connections"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return
+	}
+
+	r.mu.Lock()
+	// Attribute cleanly when metadata.user is absent and all active sessions belong to the same user.
+	var soleUserID uint
+	distinctUsers := make(map[uint]struct{}, len(r.activeSessions))
+	for _, c := range r.activeSessions {
+		distinctUsers[c.UserID] = struct{}{}
+		soleUserID = c.UserID
+	}
+	if len(distinctUsers) != 1 {
+		soleUserID = 0
+	}
+	nextSeen := make(map[string]connTrafficSnapshot, len(payload.Connections))
+	deltas := make(map[uint]*TrafficRecord)
+
+	for _, conn := range payload.Connections {
+		if conn.ID == "" {
+			continue
+		}
+		uid := parseUserIDFromName(conn.Metadata.User)
+		if uid == 0 {
+			uid = soleUserID
+		}
+		if uid == 0 {
+			continue
+		}
+		prev, ok := r.connSeen[conn.ID]
+		upDelta := conn.Upload
+		downDelta := conn.Download
+		if ok {
+			upDelta = conn.Upload - prev.up
+			downDelta = conn.Download - prev.down
+			if upDelta < 0 {
+				upDelta = conn.Upload
+			}
+			if downDelta < 0 {
+				downDelta = conn.Download
+			}
+		}
+		nextSeen[conn.ID] = connTrafficSnapshot{userID: uid, up: conn.Upload, down: conn.Download}
+		if upDelta > 0 || downDelta > 0 {
+			rec := deltas[uid]
+			if rec == nil {
+				rec = &TrafficRecord{UserID: uid}
+				deltas[uid] = rec
+			}
+			rec.UploadBytes += upDelta
+			rec.DownloadBytes += downDelta
+		}
+	}
+	r.connSeen = nextSeen
+	r.mu.Unlock()
+
+	if len(deltas) == 0 {
+		return
+	}
+	records := make([]TrafficRecord, 0, len(deltas))
+	for _, rec := range deltas {
+		records = append(records, *rec)
+	}
+	if err := r.ReportTraffic(ctx, records); err != nil {
+		log.Printf("[node-agent] traffic report error: %v", err)
+		return
+	}
+	for _, rec := range records {
+		log.Printf("[node-agent] traffic reported: user=%d up=%dB down=%dB", rec.UserID, rec.UploadBytes, rec.DownloadBytes)
+	}
+}
+
+func (r *Runner) ReportTraffic(ctx context.Context, records []TrafficRecord) error {
+	if len(records) == 0 {
+		return nil
+	}
+	body, _ := json.Marshal(map[string]any{
+		"node_uid": r.cfg.NodeUID,
+		"records":  records,
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.cfg.ControlPlaneURL+"/api/v1/agent/traffic", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Agent-Token", r.cfg.AgentSecret)
+
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("traffic report HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func (r *Runner) reloadSingBox(ctx context.Context, cfgBytes []byte) error {
+	if r.cfg.DryRun || r.cfg.SingBoxBin == "" {
+		return nil
+	}
+	if _, err := exec.LookPath(r.cfg.SingBoxBin); err != nil {
+		return fmt.Errorf("sing-box binary %q not found (running in dry-run sync mode)", r.cfg.SingBoxBin)
+	}
+	r.stopSingBox()
+
+	cmd := exec.CommandContext(ctx, r.cfg.SingBoxBin, "run", "-c", "stdin")
+	cmd.Stdin = bytes.NewReader(cfgBytes)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	r.cmd = cmd
+	r.mu.Unlock()
+	return nil
+}
+
+func (r *Runner) stopSingBox() {
+	r.mu.Lock()
+	cmd := r.cmd
+	r.cmd = nil
+	r.mu.Unlock()
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}
+}
+
+// BuildSingBoxServerConfig builds an in-memory sing-box server configuration
+// binding only active ephemeral credentials and live audit rules.
+func BuildSingBoxServerConfig(endpointsJSON string, creds []EphemeralCredential, rules []AuditRule, realityPrivKey string) ([]byte, error) {
+	var endpoints []ProtocolEndpoint
+	if err := json.Unmarshal([]byte(endpointsJSON), &endpoints); err != nil {
+		return nil, err
+	}
+
+	sortedCreds := make([]EphemeralCredential, len(creds))
+	copy(sortedCreds, creds)
+	sort.Slice(sortedCreds, func(i, j int) bool {
+		return sortedCreds[i].SessionID < sortedCreds[j].SessionID
+	})
+
+	vlessUsers := make([]map[string]any, 0, len(sortedCreds))
+	for _, c := range sortedCreds {
+		vlessUsers = append(vlessUsers, map[string]any{
+			"name": fmt.Sprintf("u%d:%s", c.UserID, c.SessionID),
+			"uuid": c.UUID,
+			"flow": "xtls-rprx-vision",
+		})
+	}
+
+	inbounds := make([]map[string]any, 0, len(endpoints))
+	usedTCPPorts := make(map[int]bool, len(endpoints))
+	for idx, ep := range endpoints {
+		tag := fmt.Sprintf("in-%d-%s", idx+1, ep.Protocol)
+		switch ep.Protocol {
+		case "vless_reality":
+			if ep.Port <= 0 || usedTCPPorts[ep.Port] || realityPrivKey == "" || realityPrivKey == "REPLACE_WITH_NODE_REALITY_PRIVATE_KEY" {
+				continue
+			}
+			usedTCPPorts[ep.Port] = true
+			inbounds = append(inbounds, map[string]any{
+				"type":        "vless",
+				"tag":         tag,
+				"listen":      "::",
+				"listen_port": ep.Port,
+				"users":       vlessUsers,
+				"tls": map[string]any{
+					"enabled":     true,
+					"server_name": ep.SNI,
+					"reality": map[string]any{
+						"enabled": true,
+						"handshake": map[string]any{
+							"server":      ep.SNI,
+							"server_port": 443,
+						},
+						"private_key": realityPrivKey,
+						"short_id":    []string{ep.RealityShortID},
+					},
+				},
+			})
+		case "hysteria2":
+			// hysteria2 in sing-box requires a valid TLS certificate; omit when unconfigured so node stays healthy.
+			continue
+		case "vless_ws_cdn":
+			if ep.Port <= 0 || usedTCPPorts[ep.Port] {
+				continue
+			}
+			usedTCPPorts[ep.Port] = true
+			wsUsers := make([]map[string]any, 0, len(creds))
+			for _, c := range creds {
+				wsUsers = append(wsUsers, map[string]any{
+					"name": fmt.Sprintf("u%d:%s", c.UserID, c.SessionID),
+					"uuid": c.UUID,
+				})
+			}
+			inbounds = append(inbounds, map[string]any{
+				"type":        "vless",
+				"tag":         tag,
+				"listen":      "::",
+				"listen_port": ep.Port,
+				"users":       wsUsers,
+				"transport": map[string]any{
+					"type": "ws",
+					"path": ep.WSPath,
+				},
+			})
+		}
+	}
+
+	sort.Slice(rules, func(i, j int) bool {
+		return rules[i].ID < rules[j].ID
+	})
+	routeRules := []map[string]any{
+		{"action": "sniff"},
+	}
+	for _, ar := range rules {
+		switch ar.PatternType {
+		case "protocol":
+			routeRules = append(routeRules, map[string]any{"protocol": []string{ar.Pattern}, "outbound": "block"})
+		case "domain_suffix":
+			routeRules = append(routeRules, map[string]any{"domain_suffix": []string{ar.Pattern}, "outbound": "block"})
+		case "ip_cidr":
+			routeRules = append(routeRules, map[string]any{"ip_cidr": []string{ar.Pattern}, "outbound": "block"})
+		case "port":
+			var p int
+			if _, err := fmt.Sscanf(ar.Pattern, "%d", &p); err == nil && p > 0 {
+				routeRules = append(routeRules, map[string]any{"port": []int{p}, "outbound": "block"})
+			}
+		}
+	}
+
+	cfg := map[string]any{
+		"log": map[string]any{"level": "warn", "timestamp": true},
+		"experimental": map[string]any{
+			"clash_api": map[string]any{
+				"external_controller": "127.0.0.1:9090",
+			},
+		},
+		"inbounds": inbounds,
+		"outbounds": []map[string]any{
+			{"type": "direct", "tag": "direct"},
+			{"type": "block", "tag": "block"},
+		},
+		"route": map[string]any{
+			"rules": routeRules,
+			"final": "direct",
+		},
+	}
+	return json.Marshal(cfg)
+}

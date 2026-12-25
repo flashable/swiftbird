@@ -1,0 +1,682 @@
+package service
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"github.com/swiftbird/ai-vpn-system/services/control-plane/internal/model"
+	"github.com/swiftbird/ai-vpn-system/services/control-plane/internal/payment"
+)
+
+type BillingService struct {
+	db       *gorm.DB
+	registry *payment.Registry
+}
+
+func NewBillingService(db *gorm.DB, registry *payment.Registry) *BillingService {
+	if registry == nil {
+		registry = payment.NewRegistry(map[string]string{}, true)
+	}
+	return &BillingService{
+		db:       db,
+		registry: registry,
+	}
+}
+
+func (s *BillingService) PaymentChannels() []string {
+	return s.registry.Channels()
+}
+
+func (s *BillingService) PublicPaymentMethods() []payment.PublicPaymentMethod {
+	return s.registry.PublicMethods()
+}
+
+func (s *BillingService) GetProvider(channel string) (payment.Provider, bool) {
+	return s.registry.Get(channel)
+}
+
+func (s *BillingService) ApplyPaymentConfig(cfg PaymentConfig) {
+	if s.registry == nil {
+		return
+	}
+	rt := make(map[string]payment.ChannelRuntime, len(cfg.Channels))
+	for ch, item := range cfg.Channels {
+		rt[ch] = payment.ChannelRuntime{
+			Enabled:            item.Enabled,
+			Sandbox:            item.Sandbox,
+			AppID:              item.AppID,
+			MerchantID:         item.MerchantID,
+			MchSerialNo:        item.MchSerialNo,
+			APIKey:             item.APIKey,
+			Secret:             item.Secret,
+			PrivateKey:         item.PrivateKey,
+			PublicKey:          item.PublicKey,
+			PublicKeyID:        item.PublicKeyID,
+			IssuerID:           item.IssuerID,
+			ServiceAccountJSON: item.ServiceAccountJSON,
+			GatewayMode:        item.GatewayMode,
+			APIBaseURL:         item.APIBaseURL,
+			ReturnURL:          item.ReturnURL,
+			CancelURL:          item.CancelURL,
+			H5Domain:           item.H5Domain,
+			WalletAddress:      item.WalletAddress,
+			ExchangeRate:       item.ExchangeRate,
+			SupportApp:         item.SupportApp,
+			SupportQR:          item.SupportQR,
+		}
+	}
+	s.registry.Configure(rt, cfg.SandboxEnabled && !cfg.SandboxLocked, cfg.PublicBaseURL)
+}
+
+func (s *BillingService) ListEnabledPlans() ([]model.Plan, error) {
+	var plans []model.Plan
+	err := s.db.Where("enabled = ?", true).Order("sort_order asc, id asc").Find(&plans).Error
+	return plans, err
+}
+
+func (s *BillingService) ValidateCoupon(code string, planPriceCents int64) (*model.Coupon, int64, error) {
+	code = strings.ToUpper(strings.TrimSpace(code))
+	if code == "" {
+		return nil, 0, nil
+	}
+	var c model.Coupon
+	if err := s.db.Where("code = ? AND enabled = ?", code, true).First(&c).Error; err != nil {
+		return nil, 0, errors.New("优惠券不存在或已停用")
+	}
+	if c.ExpireAt != nil && time.Now().UTC().After(*c.ExpireAt) {
+		return nil, 0, errors.New("优惠券已过期")
+	}
+	if c.MaxUses > 0 && c.UsedCount >= c.MaxUses {
+		return nil, 0, errors.New("优惠券已领完")
+	}
+	if planPriceCents < c.MinOrderCents {
+		return nil, 0, errors.New("当前套餐金额未达到优惠券使用门槛")
+	}
+
+	var discount int64
+	switch c.DiscountType {
+	case "percent":
+		discount = planPriceCents * c.DiscountValue / 100
+	case "fixed_cents":
+		discount = c.DiscountValue
+	default:
+		discount = 0
+	}
+	if discount >= planPriceCents {
+		discount = planPriceCents - 100 // keep at least 1 CNY
+		if discount < 0 {
+			discount = 0
+		}
+	}
+	return &c, discount, nil
+}
+
+func (s *BillingService) CheckCouponReferrerConflict(userID uint) error {
+	if userID == 0 {
+		return nil
+	}
+	var user model.User
+	if err := s.db.Select("id", "referrer_id").First(&user, userID).Error; err != nil {
+		return nil
+	}
+	if user.ReferrerID != nil {
+		return errors.New("该优惠券不可与邀请/代理返佣同时使用")
+	}
+	return nil
+}
+
+// ResetDueSubscriptionQuotas resets monthly traffic usage for active paid subscriptions
+// whose traffic_reset_at has elapsed. Trial subscriptions are never auto-reset.
+func (s *BillingService) ResetDueSubscriptionQuotas() (int64, error) {
+	now := time.Now().UTC()
+	var due []model.Subscription
+	err := s.db.Where("status = ? AND expire_at > ? AND traffic_reset_at <= ?", "active", now, now).Find(&due).Error
+	if err != nil {
+		return 0, err
+	}
+	var resetCount int64
+	for _, sub := range due {
+		nextReset := sub.TrafficResetAt
+		if nextReset.IsZero() {
+			nextReset = now.Add(30 * 24 * time.Hour)
+		} else {
+			for !nextReset.After(now) {
+				nextReset = nextReset.Add(30 * 24 * time.Hour)
+			}
+		}
+		if nextReset.After(sub.ExpireAt) {
+			nextReset = sub.ExpireAt
+		}
+		res := s.db.Model(&model.Subscription{}).
+			Where("id = ? AND status = ? AND traffic_reset_at = ?", sub.ID, "active", sub.TrafficResetAt).
+			Updates(map[string]any{
+				"traffic_used_bytes": 0,
+				"traffic_reset_at":   nextReset,
+			})
+		if res.Error == nil && res.RowsAffected > 0 {
+			resetCount += res.RowsAffected
+		}
+	}
+	return resetCount, nil
+}
+
+func (s *BillingService) CreateOrder(userID, planID uint, channel, couponCode string) (*model.Order, map[string]any, error) {
+	return s.CreateOrderWithOptions(userID, planID, channel, "", couponCode, "")
+}
+
+func (s *BillingService) CreateOrderWithOptions(userID, planID uint, channel, payMode, couponCode, clientIP string) (*model.Order, map[string]any, error) {
+	var plan model.Plan
+	if err := s.db.Where("id = ? AND enabled = ?", planID, true).First(&plan).Error; err != nil {
+		return nil, nil, errors.New("套餐不存在或已下架")
+	}
+	if channel == "" {
+		methods := s.registry.PublicMethods()
+		if len(methods) > 0 {
+			channel = methods[0].Channel
+		} else {
+			return nil, nil, errors.New("暂未开启任何支付渠道")
+		}
+	}
+	provider, ok := s.registry.Get(channel)
+	if !ok {
+		return nil, nil, fmt.Errorf("不支持的支付渠道: %s", channel)
+	}
+	if !s.registry.IsReady(provider.Channel()) {
+		return nil, nil, errors.New("该支付渠道未开启或未配置完成")
+	}
+
+	var discount int64
+	couponCode = strings.ToUpper(strings.TrimSpace(couponCode))
+	if couponCode != "" {
+		if err := s.CheckCouponReferrerConflict(userID); err != nil {
+			return nil, nil, err
+		}
+		_, d, err := s.ValidateCoupon(couponCode, plan.PriceCents)
+		if err != nil {
+			return nil, nil, err
+		}
+		discount = d
+	}
+
+	finalAmount := plan.PriceCents - discount
+	if finalAmount < 0 {
+		finalAmount = 0
+	}
+
+	order := &model.Order{
+		OrderNo:       generateOrderNo(),
+		UserID:        userID,
+		PlanID:        plan.ID,
+		CouponCode:    couponCode,
+		Channel:       provider.Channel(),
+		AmountCents:   finalAmount,
+		DiscountCents: discount,
+		Currency:      plan.Currency,
+		Status:        "pending",
+	}
+	if err := s.db.Create(order).Error; err != nil {
+		return nil, nil, err
+	}
+
+	pubBase := s.registry.PublicBaseURL()
+	notifyURL := ""
+	if pubBase != "" {
+		notifyURL = pubBase + "/api/v1/webhooks/" + provider.Channel()
+	}
+
+	checkout, err := provider.CreateCheckout(payment.CheckoutRequest{
+		OrderNo:     order.OrderNo,
+		AmountCents: order.AmountCents,
+		Currency:    order.Currency,
+		PlanName:    plan.Name,
+		PayMode:     payMode,
+		ClientIP:    clientIP,
+		NotifyURL:   notifyURL,
+	})
+	if err != nil {
+		_ = s.db.Delete(order).Error
+		return nil, nil, err
+	}
+
+	// For direct USDT-TRC20 mode, assign a unique 0.01 USDT amount offset among pending orders (last 45 min) to prevent collisions.
+	if provider.Channel() == "usdt" {
+		if gm, _ := checkout["gateway_mode"].(string); gm == "direct" {
+			if rawAmt, ok := checkout["usdt_amount"].(string); ok {
+				if baseF, err := strconv.ParseFloat(rawAmt, 64); err == nil {
+					units := s.allocateUniqueUSDTUnits(order.ID, int64(math.Round(baseF*100)))
+					formatted := fmt.Sprintf("%.2f", float64(units)/100.0)
+					checkout["usdt_amount"] = formatted
+					_ = s.db.Model(order).Update("external_ref", fmt.Sprintf("TRC20_EXPECT:%d", units)).Error
+					order.ExternalRef = fmt.Sprintf("TRC20_EXPECT:%d", units)
+				}
+			}
+		}
+	}
+
+	return order, checkout, nil
+}
+
+func (s *BillingService) allocateUniqueUSDTUnits(excludeOrderID uint, baseUnits int64) int64 {
+	if baseUnits < 1 {
+		baseUnits = 1
+	}
+	cutoff := time.Now().UTC().Add(-45 * time.Minute)
+	var pending []model.Order
+	_ = s.db.Where("channel = ? AND status = ? AND created_at >= ? AND id <> ?", "usdt", "pending", cutoff, excludeOrderID).Find(&pending).Error
+	used := make(map[int64]bool, len(pending))
+	for _, o := range pending {
+		if strings.HasPrefix(o.ExternalRef, "TRC20_EXPECT:") {
+			if v, err := strconv.ParseInt(strings.TrimPrefix(o.ExternalRef, "TRC20_EXPECT:"), 10, 64); err == nil {
+				used[v] = true
+			}
+		}
+	}
+	for offset := int64(0); offset < 99; offset++ {
+		cand := baseUnits + offset
+		if !used[cand] {
+			return cand
+		}
+	}
+	return baseUnits
+}
+
+// PollUSDTDirectOrders checks TronGrid for confirmed incoming USDT-TRC20 transfers matching pending direct orders.
+func (s *BillingService) PollUSDTDirectOrders() int {
+	if s.registry == nil || !s.registry.IsReady("usdt") {
+		return 0
+	}
+	rt := s.registry.GetRuntime("usdt")
+	if strings.ToLower(strings.TrimSpace(rt.GatewayMode)) != "" && strings.ToLower(strings.TrimSpace(rt.GatewayMode)) != "direct" {
+		return 0
+	}
+	cutoff := time.Now().UTC().Add(-45 * time.Minute)
+	var pending []model.Order
+	if err := s.db.Where("channel = ? AND status = ? AND created_at >= ?", "usdt", "pending", cutoff).Find(&pending).Error; err != nil || len(pending) == 0 {
+		return 0
+	}
+	transfers, err := payment.FetchRecentTronGridUSDT(rt.APIBaseURL, rt.APIKey, rt.WalletAddress, cutoff.UnixMilli())
+	if err != nil || len(transfers) == 0 {
+		return 0
+	}
+	settled := 0
+	for _, o := range pending {
+		if !strings.HasPrefix(o.ExternalRef, "TRC20_EXPECT:") {
+			continue
+		}
+		wantUnits, err := strconv.ParseInt(strings.TrimPrefix(o.ExternalRef, "TRC20_EXPECT:"), 10, 64)
+		if err != nil || wantUnits <= 0 {
+			continue
+		}
+		for _, tr := range transfers {
+			if tr.AmountUnits == wantUnits && tr.TimestampMs >= o.CreatedAt.Add(-2*time.Minute).UnixMilli() {
+				if _, _, err := s.CompleteOrder(o.OrderNo, "usdt", "TRC20-"+tr.TxID, fmt.Sprintf(`{"txid":"%s","usdt_units":%d}`, tr.TxID, tr.AmountUnits)); err == nil {
+					settled++
+					break
+				}
+			}
+		}
+	}
+	return settled
+}
+
+func (s *BillingService) GetUserOrder(userID uint, orderNo string) (*model.Order, error) {
+	var o model.Order
+	if err := s.db.Where("user_id = ? AND order_no = ?", userID, strings.TrimSpace(orderNo)).First(&o).Error; err != nil {
+		return nil, errors.New("订单不存在")
+	}
+	return &o, nil
+}
+
+func (s *BillingService) ProcessWebhook(channel string, headers map[string]string, body []byte) (*model.Order, string, error) {
+	provider, ok := s.registry.Get(channel)
+	if !ok {
+		return nil, "", fmt.Errorf("unknown payment channel: %s", channel)
+	}
+	if !s.registry.IsReady(provider.Channel()) {
+		return nil, "", errors.New("该支付渠道未开启或未配置完成，拒绝回调")
+	}
+	res, err := provider.VerifyWebhook(headers, body)
+	if err != nil {
+		return nil, "", err
+	}
+	switch res.EventType {
+	case "refund", "chargeback":
+		if err := s.RefundOrder(res.OrderNo, res.RawPayload); err != nil {
+			return nil, res.EventType, err
+		}
+		var o model.Order
+		_ = s.db.Where("order_no = ?", res.OrderNo).First(&o).Error
+		return &o, res.EventType, nil
+	default:
+		order, _, err := s.CompleteOrder(res.OrderNo, provider.Channel(), res.ExternalTxID, res.RawPayload)
+		return order, res.EventType, err
+	}
+}
+
+// CompleteOrder atomically marks an order paid, provisions/extends subscription,
+// increments coupon usage, grants first-order invite bonus days, and writes frozen affiliate commissions.
+func (s *BillingService) CompleteOrder(orderNo, channel, externalTxID, rawPayload string) (*model.Order, *model.Subscription, error) {
+	var (
+		order model.Order
+		sub   model.Subscription
+	)
+
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("order_no = ?", orderNo).First(&order).Error; err != nil {
+			return errors.New("order not found")
+		}
+		if order.Status == "provisioned" {
+			return tx.Where("user_id = ?", order.UserID).First(&sub).Error
+		}
+		if order.Status != "pending" && order.Status != "paid" {
+			return fmt.Errorf("cannot complete order in status %s", order.Status)
+		}
+
+		var plan model.Plan
+		if err := tx.First(&plan, order.PlanID).Error; err != nil {
+			return err
+		}
+
+		now := time.Now().UTC()
+		order.Status = "provisioned"
+		order.ExternalRef = externalTxID
+		order.PaidAt = &now
+		if err := tx.Save(&order).Error; err != nil {
+			return err
+		}
+
+		if order.CouponCode != "" {
+			_ = tx.Model(&model.Coupon{}).Where("code = ?", order.CouponCode).
+				UpdateColumn("used_count", gorm.Expr("used_count + 1")).Error
+		}
+
+		ptx := model.PaymentTransaction{
+			OrderNo:      order.OrderNo,
+			Channel:      channel,
+			ExternalTxID: externalTxID,
+			EventType:    "charge",
+			AmountCents:  order.AmountCents,
+			RawPayload:   rawPayload,
+			Verified:     true,
+		}
+		if err := tx.Create(&ptx).Error; err != nil {
+			return err
+		}
+
+		appliedSub, err := applyPlanToSubscriptionTx(tx, order.UserID, &plan)
+		if err != nil {
+			return err
+		}
+		sub = *appliedSub
+
+		if err := s.recordCommissionsAndInviteBonusTx(tx, &order); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return &order, &sub, nil
+}
+
+func (s *BillingService) RefundOrder(orderNo, reason string) error {
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var order model.Order
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("order_no = ?", orderNo).First(&order).Error; err != nil {
+			return err
+		}
+		if order.Status == "refunded" {
+			return nil
+		}
+		order.Status = "refunded"
+		if err := tx.Save(&order).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&model.CommissionLedger{}).
+			Where("order_id = ? AND status = ?", order.ID, "frozen").
+			Update("status", "clawed_back").Error; err != nil {
+			return err
+		}
+		_ = tx.Create(&model.PaymentTransaction{
+			OrderNo:      order.OrderNo,
+			Channel:      order.Channel,
+			ExternalTxID: "REFUND-" + order.OrderNo,
+			EventType:    "refund",
+			AmountCents:  -order.AmountCents,
+			RawPayload:   reason,
+			Verified:     true,
+		}).Error
+		return nil
+	})
+}
+
+func (s *BillingService) RedeemCode(userID uint, rawCode string) (*model.Subscription, *model.Plan, error) {
+	code := strings.ToUpper(strings.TrimSpace(rawCode))
+	if code == "" {
+		return nil, nil, errors.New("empty redemption code")
+	}
+
+	var (
+		sub  model.Subscription
+		plan model.Plan
+	)
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var rc model.RedemptionCode
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("code = ?", code).First(&rc).Error; err != nil {
+			return errors.New("兑换码不存在")
+		}
+		if rc.Status != "unused" {
+			return errors.New("兑换码已被使用或失效")
+		}
+		if rc.ExpireAt != nil && time.Now().UTC().After(*rc.ExpireAt) {
+			return errors.New("兑换码已过期")
+		}
+		if err := tx.First(&plan, rc.PlanID).Error; err != nil {
+			return errors.New("兑换码关联套餐不存在")
+		}
+
+		now := time.Now().UTC()
+		rc.Status = "used"
+		rc.UsedByUID = &userID
+		rc.UsedAt = &now
+		if err := tx.Save(&rc).Error; err != nil {
+			return err
+		}
+
+		applied, err := applyPlanToSubscriptionTx(tx, userID, &plan)
+		if err != nil {
+			return err
+		}
+		sub = *applied
+
+		order := model.Order{
+			OrderNo:     generateOrderNo(),
+			UserID:      userID,
+			PlanID:      plan.ID,
+			Channel:     "redeem",
+			AmountCents: 0,
+			Currency:    plan.Currency,
+			Status:      "provisioned",
+			ExternalRef: rc.Code,
+			PaidAt:      &now,
+		}
+		return tx.Create(&order).Error
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return &sub, &plan, nil
+}
+
+func (s *BillingService) GenerateRedemptionBatch(planID uint, count int, validDays int) (string, []model.RedemptionCode, error) {
+	if count <= 0 || count > 500 {
+		return "", nil, errors.New("count must be 1..500")
+	}
+	var plan model.Plan
+	if err := s.db.First(&plan, planID).Error; err != nil {
+		return "", nil, errors.New("plan not found")
+	}
+	if validDays <= 0 {
+		validDays = 180
+	}
+	batchNo := fmt.Sprintf("BATCH-%s", time.Now().UTC().Format("20060102-150405"))
+	exp := time.Now().UTC().Add(time.Duration(validDays) * 24 * time.Hour)
+	codes := make([]model.RedemptionCode, 0, count)
+	for i := 0; i < count; i++ {
+		codes = append(codes, model.RedemptionCode{
+			BatchNo:  batchNo,
+			Code:     generateRedeemCode(),
+			PlanID:   plan.ID,
+			Status:   "unused",
+			ExpireAt: &exp,
+		})
+	}
+	if err := s.db.Create(&codes).Error; err != nil {
+		return "", nil, err
+	}
+	return batchNo, codes, nil
+}
+
+func applyPlanToSubscriptionTx(tx *gorm.DB, userID uint, plan *model.Plan) (*model.Subscription, error) {
+	now := time.Now().UTC()
+	var sub model.Subscription
+	err := tx.Where("user_id = ?", userID).First(&sub).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		pid := plan.ID
+		sub = model.Subscription{
+			UserID:            userID,
+			PlanID:            &pid,
+			PlanName:          plan.Name,
+			MaxDevices:        plan.MaxDevices,
+			TrafficQuotaBytes: plan.MonthlyTrafficBytes,
+			TrafficUsedBytes:  0,
+			ExpireAt:          now.Add(time.Duration(plan.DurationDays) * 24 * time.Hour),
+			TrafficResetAt:    now.Add(30 * 24 * time.Hour),
+			Status:            "active",
+		}
+		if err := tx.Create(&sub).Error; err != nil {
+			return nil, err
+		}
+		return &sub, nil
+	} else if err != nil {
+		return nil, err
+	}
+
+	baseTime := now
+	if sub.Status == "active" && sub.ExpireAt.After(now) {
+		baseTime = sub.ExpireAt
+	}
+	pid := plan.ID
+	sub.PlanID = &pid
+	sub.PlanName = plan.Name
+	if plan.MaxDevices > sub.MaxDevices || sub.Status != "active" {
+		sub.MaxDevices = plan.MaxDevices
+	}
+	sub.TrafficQuotaBytes = plan.MonthlyTrafficBytes
+	if sub.Status != "active" {
+		sub.TrafficUsedBytes = 0
+		sub.TrafficResetAt = now.Add(30 * 24 * time.Hour)
+	}
+	sub.ExpireAt = baseTime.Add(time.Duration(plan.DurationDays) * 24 * time.Hour)
+	sub.Status = "active"
+	if err := tx.Save(&sub).Error; err != nil {
+		return nil, err
+	}
+	return &sub, nil
+}
+
+func (s *BillingService) recordCommissionsAndInviteBonusTx(tx *gorm.DB, order *model.Order) error {
+	if order.AmountCents <= 0 {
+		return nil
+	}
+	var buyer model.User
+	if err := tx.First(&buyer, order.UserID).Error; err != nil || buyer.ReferrerID == nil {
+		return nil
+	}
+	unfreezeAt := time.Now().UTC().Add(7 * 24 * time.Hour)
+
+	// One-time invite bonus (+3 days) to direct referrer on invitee's first paid order
+	var existingReward int64
+	tx.Model(&model.InviteRewardLog{}).Where("invitee_id = ?", buyer.ID).Count(&existingReward)
+	if existingReward == 0 {
+		_ = tx.Create(&model.InviteRewardLog{
+			InviterID:  *buyer.ReferrerID,
+			InviteeID:  buyer.ID,
+			RewardDays: 3,
+			OrderID:    order.ID,
+		}).Error
+		var inviterSub model.Subscription
+		if err := tx.Where("user_id = ?", *buyer.ReferrerID).First(&inviterSub).Error; err == nil {
+			base := time.Now().UTC()
+			if inviterSub.ExpireAt.After(base) {
+				base = inviterSub.ExpireAt
+			}
+			inviterSub.ExpireAt = base.Add(3 * 24 * time.Hour)
+			if inviterSub.Status == "expired" {
+				inviterSub.Status = "active"
+			}
+			_ = tx.Save(&inviterSub).Error
+		}
+	}
+
+	var ref1 model.User
+	if err := tx.First(&ref1, *buyer.ReferrerID).Error; err == nil {
+		rateBps := 2000
+		var ap model.AgentProfile
+		if err := tx.Where("user_id = ? AND status = ?", ref1.ID, "active").First(&ap).Error; err == nil {
+			rateBps = ap.CommissionRateBps
+		}
+		amt := order.AmountCents * int64(rateBps) / 10000
+		if amt > 0 {
+			_ = tx.Create(&model.CommissionLedger{
+				BeneficiaryID: ref1.ID,
+				SourceUserID:  buyer.ID,
+				OrderID:       order.ID,
+				Level:         1,
+				RateBps:       rateBps,
+				AmountCents:   amt,
+				Status:        "frozen",
+				UnfreezeAt:    unfreezeAt,
+			}).Error
+		}
+		if ref1.ReferrerID != nil {
+			amt2 := order.AmountCents * 500 / 10000
+			if amt2 > 0 {
+				_ = tx.Create(&model.CommissionLedger{
+					BeneficiaryID: *ref1.ReferrerID,
+					SourceUserID:  buyer.ID,
+					OrderID:       order.ID,
+					Level:         2,
+					RateBps:       500,
+					AmountCents:   amt2,
+					Status:        "frozen",
+					UnfreezeAt:    unfreezeAt,
+				}).Error
+			}
+		}
+	}
+	return nil
+}
+
+func generateOrderNo() string {
+	b := make([]byte, 4)
+	_, _ = rand.Read(b)
+	return fmt.Sprintf("SB%s%s", time.Now().UTC().Format("20060102150405"), strings.ToUpper(hex.EncodeToString(b)))
+}
+
+func generateRedeemCode() string {
+	b := make([]byte, 6)
+	_, _ = rand.Read(b)
+	h := strings.ToUpper(hex.EncodeToString(b))
+	return fmt.Sprintf("SB-%s-%s-%s", h[0:4], h[4:8], h[8:12])
+}

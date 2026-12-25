@@ -1,0 +1,11 @@
+{
+  "name": "swiftbird-web-monorepo",
+  "private": true,
+  "scripts": {
+    "dev:admin": "pnpm --filter @swiftbird/admin dev",
+    "dev:agent": "pnpm --filter @swiftbird/agent dev",
+    "dev:portal": "pnpm --filter @swiftbird/portal dev",
+    "build:all": "pnpm --filter @swiftbird/admin build && pnpm --filter @swiftbird/agent build && pnpm --filter @swiftbird/portal build",
+    "typecheck": "pnpm -r typecheck"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "modelVersion": "5.0.0",
+  "name": "swiftbird-harmony-next",
+  "version": "1.0.0",
+  "description": "SwiftBird HarmonyOS NEXT Native ArkTS + VpnExtensionAbility Client",
+  "dependencies": {}
+}

@@ -1,0 +1,255 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/swiftbird/ai-vpn-system/core/libbox-bridge/envelope"
+)
+
+// swiftbird-core runs as a local privileged helper/service on Windows/macOS.
+// The Flutter UI talks to it via loopback IPC so daily connect/disconnect requires zero UAC prompts,
+// and decrypted sing-box configurations are piped directly to stdin without touching disk.
+type CoreManager struct {
+	mu          sync.Mutex
+	singBoxBin  string
+	running     bool
+	mode        string
+	sessionID   string
+	startedAt   time.Time
+	cmd           *exec.Cmd
+	exited        chan error
+	lastError     string
+	engineState   string // real_singbox | managed_stub
+	proxyModified bool
+}
+
+func (m *CoreManager) StartFromEnvelope(env *envelope.Envelope, clientPrivB64, signingPubB64, sessionID, mode string, applySysProxy bool) error {
+	plaintext, err := envelope.OpenInMemory(env, clientPrivB64, signingPubB64)
+	if err != nil {
+		return err
+	}
+	if !json.Valid(plaintext) {
+		return err
+	}
+
+	if mode == "tun" && !isWindowsAdmin() {
+		return fmt.Errorf("NEED_ADMIN: 开启虚拟网卡 (TUN) 模式需要管理员权限")
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.stopLocked()
+
+	if path, err := exec.LookPath(m.singBoxBin); err == nil {
+		cmd := exec.Command(path, "run", "-c", "stdin")
+		hideConsoleWindow(cmd)
+		cmd.Stdin = bytes.NewReader(plaintext)
+		var stderrBuf bytes.Buffer
+		cmd.Stderr = &stderrBuf
+		if err := cmd.Start(); err != nil {
+			m.lastError = err.Error()
+			return err
+		}
+		exited := make(chan error, 1)
+		go func() { exited <- cmd.Wait() }()
+
+		ready := false
+		deadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) {
+			select {
+			case err := <-exited:
+				msg := strings.TrimSpace(stderrBuf.String())
+				if msg == "" && err != nil {
+					msg = err.Error()
+				}
+				m.lastError = msg
+				return fmt.Errorf("sing-box exited: %s", msg)
+			default:
+			}
+			conn, err := net.DialTimeout("tcp", "127.0.0.1:17890", 150*time.Millisecond)
+			if err == nil {
+				_ = conn.Close()
+				ready = true
+				break
+			}
+			time.Sleep(150 * time.Millisecond)
+		}
+		if !ready {
+			_ = cmd.Process.Kill()
+			m.lastError = "sing-box did not open 127.0.0.1:17890 in time"
+			return fmt.Errorf("%s", m.lastError)
+		}
+		m.cmd = cmd
+		m.exited = exited
+		m.engineState = "real_singbox"
+		if applySysProxy && mode == "system_proxy" {
+			if err := ApplySystemProxy(true, "127.0.0.1:17890"); err == nil {
+				m.proxyModified = true
+			}
+		}
+	} else {
+		// Allows end-to-end UI & IPC testing even before bundling sing-box.exe
+		m.engineState = "managed_stub"
+	}
+
+	m.running = true
+	m.mode = mode
+	m.sessionID = sessionID
+	m.startedAt = time.Now().UTC()
+	m.lastError = ""
+	return nil
+}
+
+func (m *CoreManager) Stop() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.stopLocked()
+}
+
+func (m *CoreManager) stopLocked() {
+	if m.proxyModified {
+		_ = ApplySystemProxy(false, "")
+		m.proxyModified = false
+	}
+	if m.cmd != nil && m.cmd.Process != nil {
+		_ = m.cmd.Process.Kill()
+		if m.exited != nil {
+			select {
+			case <-m.exited:
+			case <-time.After(2 * time.Second):
+			}
+		} else {
+			_ = m.cmd.Wait()
+		}
+	}
+	m.cmd = nil
+	m.exited = nil
+	m.running = false
+	m.sessionID = ""
+}
+
+func (m *CoreManager) Status() map[string]any {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	uptime := int64(0)
+	if m.running {
+		uptime = int64(time.Since(m.startedAt).Seconds())
+	}
+	return map[string]any{
+		"running":      m.running,
+		"engine_state": m.engineState,
+		"mode":         m.mode,
+		"session_id":   m.sessionID,
+		"uptime_sec":   uptime,
+		"last_error":   m.lastError,
+	}
+}
+
+func main() {
+	addr := flag.String("addr", "127.0.0.1:17899", "local IPC listen address")
+	singBoxBin := flag.String("singbox", "sing-box", "path to sing-box executable")
+	flag.Parse()
+
+	mgr := &CoreManager{singBoxBin: *singBoxBin}
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "swiftbird-core", "admin": isWindowsAdmin()})
+	})
+
+	mux.HandleFunc("/status", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, mgr.Status())
+	})
+
+	mux.HandleFunc("/keypair", func(w http.ResponseWriter, _ *http.Request) {
+		priv, pub, err := envelope.GenerateX25519KeyPair()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"private_key": priv, "public_key": pub})
+	})
+
+	mux.HandleFunc("/start", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "POST required"})
+			return
+		}
+		var req struct {
+			SessionID     string             `json:"session_id"`
+			Mode          string             `json:"mode"`
+			ApplySysProxy bool               `json:"apply_sysproxy"`
+			ClientPrivKey string             `json:"client_priv_key"`
+			SigningPubKey string             `json:"signing_pub_key"`
+			Envelope      *envelope.Envelope `json:"envelope"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		if err := mgr.StartFromEnvelope(req.Envelope, req.ClientPrivKey, req.SigningPubKey, req.SessionID, req.Mode, req.ApplySysProxy); err != nil {
+			code := http.StatusBadRequest
+			errCode := ""
+			if strings.HasPrefix(err.Error(), "NEED_ADMIN:") {
+				code = http.StatusForbidden
+				errCode = "NEED_ADMIN"
+			}
+			writeJSON(w, code, map[string]any{"error": err.Error(), "code": errCode})
+			return
+		}
+		writeJSON(w, http.StatusOK, mgr.Status())
+	})
+
+	mux.HandleFunc("/stop", func(w http.ResponseWriter, _ *http.Request) {
+		mgr.Stop()
+		writeJSON(w, http.StatusOK, mgr.Status())
+	})
+
+	srv := &http.Server{
+		Addr:              *addr,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	mux.HandleFunc("/shutdown", func(w http.ResponseWriter, _ *http.Request) {
+		mgr.Stop()
+		writeJSON(w, http.StatusOK, map[string]any{"stopping": true})
+		go func() {
+			time.Sleep(150 * time.Millisecond)
+			_ = srv.Shutdown(context.Background())
+		}()
+	})
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-sigCh
+		mgr.Stop()
+		_ = srv.Shutdown(context.Background())
+	}()
+
+	log.Printf("[swiftbird-core] IPC bridge listening on http://%s (sing-box=%s)", *addr, *singBoxBin)
+	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		_ = srv.Shutdown(context.Background())
+		log.Fatalf("swiftbird-core error: %v", err)
+	}
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}

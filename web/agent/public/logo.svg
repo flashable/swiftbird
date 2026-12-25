@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
+  <defs>
+    <linearGradient id="bgA" x1="12" y1="8" x2="116" y2="122" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#13223D"/>
+      <stop offset="100%" stop-color="#080F1E"/>
+    </linearGradient>
+    <linearGradient id="wingTopA" x1="24" y1="84" x2="104" y2="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="55%" stop-color="#00C8F5"/>
+      <stop offset="100%" stop-color="#7CEBFF"/>
+    </linearGradient>
+    <linearGradient id="wingBotA" x1="38" y1="100" x2="102" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1D4ED8"/>
+      <stop offset="100%" stop-color="#06B6D4"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="124" height="124" rx="28" fill="url(#bgA)" stroke="#1E3456" stroke-width="2"/>
+  <path d="M38 96 C54 78 74 66 102 58 C88 78 68 92 46 100 C42 101 39 99 38 96 Z" fill="url(#wingBotA)"/>
+  <path d="M24 84 C38 56 64 32 104 24 C92 48 74 66 44 78 C36 81 29 83 24 84 Z" fill="url(#wingTopA)"/>
+  <path d="M34 74 C49 53 71 36 99 27 C77 42 56 58 34 74 Z" fill="#E0F9FF" fill-opacity="0.7"/>
+</svg>

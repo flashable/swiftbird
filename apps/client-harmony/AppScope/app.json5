@@ -1,0 +1,10 @@
+{
+  "app": {
+    "bundleName": "com.hfdq.swiftbird",
+    "vendor": "SwiftBird",
+    "versionCode": 1000000,
+    "versionName": "1.0.0",
+    "icon": "$media:app_icon",
+    "label": "飞羽加速 SwiftBird"
+  }
+}

@@ -1,0 +1,64 @@
+# OS & IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Environment & Secrets (NEVER commit secrets)
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+*.mobileprovision
+
+# Go
+bin/
+dist/
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+coverage.out
+
+# Node / pnpm / Web
+node_modules/
+.pnpm-store/
+web/**/dist/
+web/**/.next/
+web/**/.turbo/
+*.tsbuildinfo
+
+# Flutter / Dart / Mobile
+apps/client-flutter/.dart_tool/
+apps/client-flutter/build/
+apps/client-flutter/.flutter-plugins
+apps/client-flutter/.flutter-plugins-dependencies
+apps/client-flutter/windows/flutter/ephemeral/
+apps/client-flutter/macos/Flutter/ephemeral/
+apps/client-flutter/ios/Pods/
+apps/client-flutter/android/.gradle/
+apps/client-flutter/android/local.properties
+
+# HarmonyOS NEXT
+apps/client-harmony/.hvigor/
+apps/client-harmony/oh_modules/
+apps/client-harmony/**/build/
+
+# Local SQLite dev DB, caches, build exports & runtime logs
+*.db
+*.db-shm
+*.db-wal
+.wrangler/
+web/portal/out/
+services/control-plane/data/
+*.apk
+*.dmg
+logs/
+tmp/

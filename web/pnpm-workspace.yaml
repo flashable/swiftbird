@@ -1,0 +1,9 @@
+packages:
+  - "packages/*"
+  - "admin"
+  - "agent"
+  - "portal"
+
+allowBuilds:
+  esbuild: true
+  sharp: true
