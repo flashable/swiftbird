@@ -20,6 +20,8 @@ func main() {
 		HeartbeatInterval: 3 * time.Second,
 		SingBoxBin:        getEnv("SING_BOX_BIN", "sing-box"),
 		RealityPrivKey:    getEnv("REALITY_PRIVATE_KEY", "REPLACE_WITH_NODE_REALITY_PRIVATE_KEY"),
+		TLSCertPath:       getEnv("TLS_CERT_PATH", ""),
+		TLSKeyPath:        getEnv("TLS_KEY_PATH", ""),
 		DryRun:            getEnv("NODE_AGENT_DRY_RUN", "true") == "true",
 	}
 

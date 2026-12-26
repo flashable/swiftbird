@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"os/exec"
 	"sort"
 	"strconv"
@@ -25,6 +26,8 @@ type Config struct {
 	HeartbeatInterval time.Duration
 	SingBoxBin        string
 	RealityPrivKey    string
+	TLSCertPath       string
+	TLSKeyPath        string
 	DryRun            bool
 }
 
@@ -172,7 +175,18 @@ func (r *Runner) SyncOnce(ctx context.Context) error {
 		log.Printf("[node-agent] kicking %d revoked sessions: %v", len(hb.KickSessionIDs), hb.KickSessionIDs)
 	}
 
-	serverCfgBytes, err := BuildSingBoxServerConfig(hb.EndpointsJSON, hb.ActiveCredentials, hb.AuditRules, r.cfg.RealityPrivKey)
+	tlsCertPath, tlsKeyPath := r.cfg.TLSCertPath, r.cfg.TLSKeyPath
+	if !r.cfg.DryRun && (tlsCertPath != "" || tlsKeyPath != "") {
+		if _, err := os.Stat(tlsCertPath); err != nil {
+			log.Printf("[node-agent] hysteria2 disabled: TLS cert missing (%s): %v", tlsCertPath, err)
+			tlsCertPath, tlsKeyPath = "", ""
+		} else if _, err := os.Stat(tlsKeyPath); err != nil {
+			log.Printf("[node-agent] hysteria2 disabled: TLS key missing (%s): %v", tlsKeyPath, err)
+			tlsCertPath, tlsKeyPath = "", ""
+		}
+	}
+
+	serverCfgBytes, err := BuildSingBoxServerConfigWithTLS(hb.EndpointsJSON, hb.ActiveCredentials, hb.AuditRules, r.cfg.RealityPrivKey, tlsCertPath, tlsKeyPath)
 	if err != nil {
 		return fmt.Errorf("build sing-box server config: %w", err)
 	}
@@ -376,7 +390,14 @@ func (r *Runner) stopSingBox() {
 
 // BuildSingBoxServerConfig builds an in-memory sing-box server configuration
 // binding only active ephemeral credentials and live audit rules.
+// Hysteria2 inbounds are omitted unless BuildSingBoxServerConfigWithTLS is given cert/key paths.
 func BuildSingBoxServerConfig(endpointsJSON string, creds []EphemeralCredential, rules []AuditRule, realityPrivKey string) ([]byte, error) {
+	return BuildSingBoxServerConfigWithTLS(endpointsJSON, creds, rules, realityPrivKey, "", "")
+}
+
+// BuildSingBoxServerConfigWithTLS builds an in-memory sing-box server configuration,
+// enabling Hysteria2 UDP inbounds when valid TLS certificate and key paths are provided.
+func BuildSingBoxServerConfigWithTLS(endpointsJSON string, creds []EphemeralCredential, rules []AuditRule, realityPrivKey, tlsCertPath, tlsKeyPath string) ([]byte, error) {
 	var endpoints []ProtocolEndpoint
 	if err := json.Unmarshal([]byte(endpointsJSON), &endpoints); err != nil {
 		return nil, err
@@ -389,16 +410,25 @@ func BuildSingBoxServerConfig(endpointsJSON string, creds []EphemeralCredential,
 	})
 
 	vlessUsers := make([]map[string]any, 0, len(sortedCreds))
+	hy2Users := make([]map[string]any, 0, len(sortedCreds))
 	for _, c := range sortedCreds {
+		userName := fmt.Sprintf("u%d:%s", c.UserID, c.SessionID)
 		vlessUsers = append(vlessUsers, map[string]any{
-			"name": fmt.Sprintf("u%d:%s", c.UserID, c.SessionID),
+			"name": userName,
 			"uuid": c.UUID,
 			"flow": "xtls-rprx-vision",
 		})
+		if c.Password != "" {
+			hy2Users = append(hy2Users, map[string]any{
+				"name":     userName,
+				"password": c.Password,
+			})
+		}
 	}
 
 	inbounds := make([]map[string]any, 0, len(endpoints))
 	usedTCPPorts := make(map[int]bool, len(endpoints))
+	usedUDPPorts := make(map[int]bool, len(endpoints))
 	for idx, ep := range endpoints {
 		tag := fmt.Sprintf("in-%d-%s", idx+1, ep.Protocol)
 		switch ep.Protocol {
@@ -428,8 +458,33 @@ func BuildSingBoxServerConfig(endpointsJSON string, creds []EphemeralCredential,
 				},
 			})
 		case "hysteria2":
-			// hysteria2 in sing-box requires a valid TLS certificate; omit when unconfigured so node stays healthy.
-			continue
+			if ep.Port <= 0 || usedUDPPorts[ep.Port] || tlsCertPath == "" || tlsKeyPath == "" {
+				continue
+			}
+			usedUDPPorts[ep.Port] = true
+			tlsCfg := map[string]any{
+				"enabled":          true,
+				"certificate_path": tlsCertPath,
+				"key_path":         tlsKeyPath,
+			}
+			if ep.SNI != "" {
+				tlsCfg["server_name"] = ep.SNI
+			}
+			hy := map[string]any{
+				"type":        "hysteria2",
+				"tag":         tag,
+				"listen":      "::",
+				"listen_port": ep.Port,
+				"users":       hy2Users,
+				"tls":         tlsCfg,
+			}
+			if ep.ObfsPassword != "" {
+				hy["obfs"] = map[string]any{
+					"type":     "salamander",
+					"password": ep.ObfsPassword,
+				}
+			}
+			inbounds = append(inbounds, hy)
 		case "vless_ws_cdn":
 			if ep.Port <= 0 || usedTCPPorts[ep.Port] {
 				continue
