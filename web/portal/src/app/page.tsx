@@ -60,6 +60,22 @@ const GITHUB_RELEASES_URL = 'https://github.com/flashable/swiftbird/releases';
 const SECTION_IDS = ['features', 'download', 'pricing', 'faq'] as const;
 type SectionId = (typeof SECTION_IDS)[number];
 
+type DetectedArch = 'arm64' | 'x64' | 'x86' | 'unknown';
+interface LocalDeviceInfo {
+  os: PlatformKey;
+  arch: DetectedArch;
+  bitness?: string;
+}
+
+interface NavigatorUADataLike {
+  platform?: string;
+  getHighEntropyValues?: (hints: string[]) => Promise<{
+    architecture?: string;
+    bitness?: string;
+    platform?: string;
+  }>;
+}
+
 function detectVisitorPlatform(): PlatformKey {
   if (typeof navigator === 'undefined') return 'windows';
   const ua = navigator.userAgent.toLowerCase();
@@ -68,6 +84,77 @@ function detectVisitorPlatform(): PlatformKey {
   if (ua.includes('iphone') || ua.includes('ipad')) return 'ios';
   if (ua.includes('mac os')) return 'macos';
   return 'windows';
+}
+
+function detectMacArchFromWebGL(): DetectedArch {
+  if (typeof document === 'undefined') return 'unknown';
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = (canvas.getContext('webgl') || canvas.getContext('experimental-webgl')) as WebGLRenderingContext | null;
+    if (!gl) return 'unknown';
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    if (!ext) return 'unknown';
+    const renderer = String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '');
+    if (/apple\s*m\d/i.test(renderer)) return 'arm64';
+    if (/(intel|radeon|amd|nvidia|geforce|iris|uhd)/i.test(renderer)) return 'x64';
+    return 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+async function detectLocalDevice(): Promise<LocalDeviceInfo> {
+  const os = detectVisitorPlatform();
+  if (typeof navigator === 'undefined') return { os, arch: 'unknown' };
+
+  const navAny = navigator as Navigator & { userAgentData?: NavigatorUADataLike };
+  if (navAny.userAgentData?.getHighEntropyValues) {
+    try {
+      const hints = await navAny.userAgentData.getHighEntropyValues(['architecture', 'bitness', 'platform']);
+      const rawArch = (hints.architecture || '').toLowerCase();
+      const bitness = hints.bitness || '';
+      if (rawArch === 'arm' || rawArch === 'arm64') {
+        return { os, arch: 'arm64', bitness };
+      }
+      if (rawArch === 'x86') {
+        if (os === 'macos' || bitness === '64') return { os, arch: 'x64', bitness };
+        if (bitness === '32') return { os, arch: 'x86', bitness };
+        return { os, arch: 'x64', bitness };
+      }
+    } catch {
+      // Fallback below
+    }
+  }
+
+  const ua = navigator.userAgent.toLowerCase();
+  if (os === 'macos') {
+    return { os, arch: detectMacArchFromWebGL() };
+  }
+  if (os === 'windows') {
+    if (ua.includes('arm64') || ua.includes('woa64')) return { os, arch: 'arm64', bitness: '64' };
+    if (ua.includes('win64') || ua.includes('x64') || ua.includes('wow64')) return { os, arch: 'x64', bitness: '64' };
+    return { os, arch: 'x86', bitness: '32' };
+  }
+  if (os === 'android') {
+    return { os, arch: 'arm64' };
+  }
+  return { os, arch: 'unknown' };
+}
+
+function getMacVariantUrl(rel: AppRelease | undefined, variant: 'arm64' | 'x64'): string {
+  if (!rel?.download_url) return '#download';
+  if (variant === 'x64') {
+    if (rel.download_url.includes('-arm64.dmg')) return rel.download_url.replace('-arm64.dmg', '-x64.dmg');
+    return rel.download_url;
+  }
+  if (rel.download_url.includes('-x64.dmg')) return rel.download_url.replace('-x64.dmg', '-arm64.dmg');
+  return rel.download_url;
+}
+
+function getMacVariantFileName(rel: AppRelease | undefined, variant: 'arm64' | 'x64'): string | undefined {
+  if (!rel?.file_name) return undefined;
+  if (variant === 'x64') return rel.file_name.replace('-arm64.dmg', '-x64.dmg');
+  return rel.file_name.replace('-x64.dmg', '-arm64.dmg');
 }
 
 function renderFeatureIcon(key: 'zero' | 'split' | 'shield' | 'devices') {
@@ -88,6 +175,7 @@ export default function HomePage() {
 
   const [locale, setLocale] = useState<Locale>('zh');
   const [detectedOS, setDetectedOS] = useState<PlatformKey>('windows');
+  const [deviceInfo, setDeviceInfo] = useState<LocalDeviceInfo>({ os: 'windows', arch: 'unknown' });
   const [menuOpen, setMenuOpen] = useState(false);
   const [verifyOpen, setVerifyOpen] = useState(false);
   const [noticeDismissed, setNoticeDismissed] = useState(false);
@@ -151,7 +239,13 @@ export default function HomePage() {
   useEffect(() => {
     const initial = detectInitialLocale();
     setLocale(initial);
-    setDetectedOS(detectVisitorPlatform());
+    const os = detectVisitorPlatform();
+    setDetectedOS(os);
+    setDeviceInfo({ os, arch: 'unknown' });
+    void detectLocalDevice().then((info) => {
+      setDetectedOS(info.os);
+      setDeviceInfo(info);
+    });
     void loadPortalData();
   }, [loadPortalData]);
 
@@ -250,6 +344,88 @@ export default function HomePage() {
   const primaryEntry =
     liveDownloads.find((item) => item.meta.key === detectedOS) ||
     liveDownloads[0] || { meta: detectedMeta, rel: undefined };
+
+  const isMacReleaseDual =
+    primaryEntry.meta.key === 'macos' &&
+    Boolean(primaryEntry.rel?.download_url?.includes('-arm64.dmg'));
+  const macArchResolved =
+    deviceInfo.os === 'macos' && (deviceInfo.arch === 'arm64' || deviceInfo.arch === 'x64')
+      ? deviceInfo.arch
+      : null;
+
+  const heroPrimaryHref = (() => {
+    if (!primaryEntry.rel) return '#download';
+    if (isMacReleaseDual) {
+      if (!macArchResolved) return '#download';
+      return getMacVariantUrl(primaryEntry.rel, macArchResolved);
+    }
+    return primaryEntry.rel.download_url || '#download';
+  })();
+
+  const heroPrimaryDownload = (() => {
+    if (!primaryEntry.rel) return undefined;
+    if (isMacReleaseDual) {
+      if (!macArchResolved) return undefined;
+      return getMacVariantFileName(primaryEntry.rel, macArchResolved) || true;
+    }
+    return /\.(exe|msi|dmg|apk|hap|zip)$/i.test(primaryEntry.rel.download_url || '')
+      ? primaryEntry.rel.file_name || true
+      : undefined;
+  })();
+
+  const heroPrimaryLabel = (() => {
+    const ver = primaryEntry.rel?.version ? ` v${primaryEntry.rel.version}` : '';
+    if (isMacReleaseDual) {
+      if (macArchResolved === 'x64') {
+        return locale === 'zh' ? `下载 macOS Intel 版${ver}` : `Download macOS Intel${ver}`;
+      }
+      if (macArchResolved === 'arm64') {
+        return locale === 'zh' ? `下载 macOS M 系列版${ver}` : `Download macOS Silicon${ver}`;
+      }
+      return locale === 'zh' ? `选择适合你的 macOS 版本${ver}` : `Choose macOS Build${ver}`;
+    }
+    return t.hero.primaryCta(primaryEntry.meta.label, primaryEntry.rel?.version);
+  })();
+
+  const detectedSummaryText = (() => {
+    const osLabel = detectedMeta.label;
+    if (deviceInfo.os === 'macos') {
+      if (deviceInfo.arch === 'arm64') {
+        return locale === 'zh'
+          ? '已自动检测本机：macOS · Apple Silicon（M 系列），已为你高亮适配版本。'
+          : 'Detected: macOS · Apple Silicon (arm64). Matching build highlighted below.';
+      }
+      if (deviceInfo.arch === 'x64') {
+        return locale === 'zh'
+          ? '已自动检测本机：macOS · Intel 芯片（x64），已为你高亮适配版本。'
+          : 'Detected: macOS · Intel (x64). Matching build highlighted below.';
+      }
+      return locale === 'zh'
+        ? '已检测本机：macOS（芯片类型待确认），请点左上角  → 关于本机核对芯片后选择对应版本。'
+        : 'Detected: macOS (chip unknown). Check  → About This Mac to pick Apple Silicon or Intel.';
+    }
+    if (deviceInfo.os === 'windows') {
+      if (deviceInfo.arch === 'arm64') {
+        return locale === 'zh'
+          ? '已自动检测本机：Windows ARM64（当前提供 x64 安装包，通常可通过仿真运行）。'
+          : 'Detected: Windows ARM64 (x64 installer provided, runs via emulation).';
+      }
+      if (deviceInfo.arch === 'x86') {
+        return locale === 'zh'
+          ? '已检测本机：Windows 32 位（当前安装包仅支持 64 位 Windows 10/11）。'
+          : 'Detected: 32-bit Windows (current installer requires 64-bit Windows 10/11).';
+      }
+      return locale === 'zh'
+        ? '已自动检测本机：Windows · x64（64 位），已为你高亮适配版本。'
+        : 'Detected: Windows · x64 (64-bit). Matching build highlighted below.';
+    }
+    if (deviceInfo.os === 'android') {
+      return locale === 'zh'
+        ? '已自动检测本机：Android（arm64-v8a），已为你高亮适配版本。'
+        : 'Detected: Android (arm64-v8a). Matching build highlighted below.';
+    }
+    return t.download.detectedHint(osLabel);
+  })();
 
   // Derive real savings % relative to the shortest enabled plan (same currency)
   const baseDailyByCurrency = useMemo(() => {
@@ -416,15 +592,12 @@ export default function HomePage() {
 
                 <div className="hero-actions">
                   <a
-                    href={primaryEntry.rel?.download_url || '#download'}
-                    target={primaryEntry.rel ? '_blank' : undefined}
-                    rel={primaryEntry.rel ? 'noreferrer' : undefined}
+                    href={heroPrimaryHref}
+                    download={heroPrimaryDownload}
                     className="btn btn-primary"
                   >
                     <DownloadIcon size={16} />
-                    <span>
-                      {t.hero.primaryCta(primaryEntry.meta.label, primaryEntry.rel?.version)}
-                    </span>
+                    <span>{heroPrimaryLabel}</span>
                   </a>
                   <a href="#download" className="btn">
                     <span>{t.hero.secondaryCta}</span>
@@ -572,7 +745,7 @@ export default function HomePage() {
             <div className="download-toolbar">
               <div className="download-toolbar-left">
                 <PlatformIcon platform={detectedMeta.key} size={16} />
-                <span>{t.download.detectedHint(detectedMeta.label)}</span>
+                <span>{detectedSummaryText}</span>
               </div>
               <button
                 type="button"
@@ -654,37 +827,59 @@ export default function HomePage() {
                         {localizeReleaseChangelog(rel, locale)}
                       </div>
 
-                      <a
-                        href={rel?.download_url || '#download'}
-                        target="_blank"
-                        rel="noreferrer"
-                        className={`btn btn-sm btn-full ${isRec ? 'btn-primary' : ''}`}
-                      >
-                        <DownloadIcon size={14} />
-                        <span>
-                          {meta.key === 'macos' && rel?.arch === 'arm64'
-                            ? locale === 'zh'
-                              ? '下载 Apple Silicon (.dmg)'
-                              : 'Download Apple Silicon (.dmg)'
-                            : meta.ctaLabel}
-                        </span>
-                      </a>
-
                       {meta.key === 'macos' &&
-                        rel?.arch === 'arm64' &&
-                        rel.download_url?.includes('-arm64.dmg') && (
+                      rel?.arch === 'arm64' &&
+                      rel.download_url?.includes('-arm64.dmg') ? (
+                        <>
                           <a
-                            href={rel.download_url.replace('-arm64.dmg', '-x64.dmg')}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="btn btn-sm btn-full"
+                            href={getMacVariantUrl(rel, 'arm64')}
+                            download={getMacVariantFileName(rel, 'arm64') || true}
+                            className={`btn btn-sm btn-full ${isRec && macArchResolved === 'arm64' ? 'btn-primary' : ''}`}
                           >
                             <DownloadIcon size={14} />
                             <span>
-                              {locale === 'zh' ? 'Intel 芯片版 (x64 .dmg)' : 'Intel Mac (x64 .dmg)'}
+                              {locale === 'zh'
+                                ? `Apple Silicon M 系列${isRec && macArchResolved === 'arm64' ? '（匹配本机）' : ' (.dmg)'}`
+                                : `Apple Silicon${isRec && macArchResolved === 'arm64' ? ' (Matches Mac)' : ' (.dmg)'}`}
                             </span>
                           </a>
-                        )}
+                          <a
+                            href={getMacVariantUrl(rel, 'x64')}
+                            download={getMacVariantFileName(rel, 'x64') || true}
+                            className={`btn btn-sm btn-full ${isRec && macArchResolved === 'x64' ? 'btn-primary' : ''}`}
+                          >
+                            <DownloadIcon size={14} />
+                            <span>
+                              {locale === 'zh'
+                                ? `Intel 芯片版${isRec && macArchResolved === 'x64' ? '（匹配本机）' : ' (x64 .dmg)'}`
+                                : `Intel Mac${isRec && macArchResolved === 'x64' ? ' (Matches Mac)' : ' (x64 .dmg)'}`}
+                            </span>
+                          </a>
+                        </>
+                      ) : (
+                        <a
+                          href={rel?.download_url || '#download'}
+                          download={
+                            rel && /\.(exe|msi|dmg|apk|hap|zip)$/i.test(rel.download_url || '')
+                              ? rel.file_name || true
+                              : undefined
+                          }
+                          target={
+                            rel && /\.(exe|msi|dmg|apk|hap|zip)$/i.test(rel.download_url || '')
+                              ? undefined
+                              : '_blank'
+                          }
+                          rel={
+                            rel && /\.(exe|msi|dmg|apk|hap|zip)$/i.test(rel.download_url || '')
+                              ? undefined
+                              : 'noreferrer'
+                          }
+                          className={`btn btn-sm btn-full ${isRec ? 'btn-primary' : ''}`}
+                        >
+                          <DownloadIcon size={14} />
+                          <span>{meta.ctaLabel}</span>
+                        </a>
+                      )}
 
                       {rel?.sha256 ? (
                         <button
