@@ -122,9 +122,16 @@ export default function App() {
   const isLocalDev =
     typeof window !== 'undefined' &&
     (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost');
-  const [email, setEmail] = useState('admin@swiftbird.local');
+  const [email, setEmail] = useState(() => localStorage.getItem('sb_admin_email') || 'admin@swiftbird.local');
   const [password, setPassword] = useState(() => (isLocalDev ? 'Admin@123456' : ''));
+  const [authMode, setAuthMode] = useState<'login' | 'reset'>('login');
   const [authErr, setAuthErr] = useState('');
+  const [authMsg, setAuthMsg] = useState('');
+  const [resetCode, setResetCode] = useState('');
+  const [resetPw, setResetPw] = useState('');
+  const [resetPw2, setResetPw2] = useState('');
+  const [resetCooldown, setResetCooldown] = useState(0);
+  const [sendingResetCode, setSendingResetCode] = useState(false);
   const [loading, setLoading] = useState(false);
 
   const [tab, setTab] = useState<Tab>('dashboard');
@@ -138,11 +145,14 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
   const [confirmOpts, setConfirmOpts] = useState<ConfirmOptions | null>(null);
 
-  // Change admin password modal
+  // Change admin password & email modals
   const [showChangePw, setShowChangePw] = useState(false);
   const [curPw, setCurPw] = useState('');
   const [nextPw, setNextPw] = useState('');
   const [nextPw2, setNextPw2] = useState('');
+  const [showChangeEmail, setShowChangeEmail] = useState(false);
+  const [emailCurPw, setEmailCurPw] = useState('');
+  const [nextEmail, setNextEmail] = useState('');
 
   const [stats, setStats] = useState<AdminDashboardStats | null>(null);
   const [analytics, setAnalytics] = useState<AdminAnalytics | null>(null);
@@ -322,24 +332,99 @@ export default function App() {
   const sessionPager = usePagination(sessions, 10);
   const orderPager = usePagination(filteredOrders, 10);
 
+  useEffect(() => {
+    if (resetCooldown <= 0) return;
+    const t = setTimeout(() => setResetCooldown((v) => Math.max(0, v - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [resetCooldown]);
+
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
     setAuthErr('');
+    setAuthMsg('');
     setLoading(true);
     try {
       client.setBaseURL(apiBase);
-      const res = await client.login(email, password);
+      const res = await client.login(email.trim(), password);
       if (res.user.role !== 'admin') {
         setAuthErr('当前账号非管理员角色');
         return;
       }
       localStorage.setItem('sb_admin_api', apiBase);
+      localStorage.setItem('sb_admin_email', (res.user.email || email).trim());
       localStorage.setItem('sb_admin_token', res.token);
       setToken(res.token);
     } catch (err) {
       setAuthErr(err instanceof Error ? err.message : '登录失败');
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handleSendResetCode() {
+    const trimmed = email.trim().toLowerCase();
+    if (!trimmed) {
+      setAuthErr('请先填写管理员邮箱');
+      return;
+    }
+    setAuthErr('');
+    setAuthMsg('');
+    setSendingResetCode(true);
+    try {
+      client.setBaseURL(apiBase);
+      const res = await client.sendPasswordResetCode(trimmed);
+      setResetCooldown(res.cooldown_seconds || 60);
+      setAuthMsg('验证码已发送至邮箱，10 分钟内有效');
+    } catch (err) {
+      setAuthErr(err instanceof Error ? err.message : '验证码发送失败');
+    } finally {
+      setSendingResetCode(false);
+    }
+  }
+
+  async function handleResetPassword(e: React.FormEvent) {
+    e.preventDefault();
+    if (resetPw !== resetPw2) {
+      setAuthErr('两次输入的新密码不一致');
+      return;
+    }
+    setAuthErr('');
+    setAuthMsg('');
+    setLoading(true);
+    try {
+      client.setBaseURL(apiBase);
+      await client.resetPassword(email.trim().toLowerCase(), resetCode.trim(), resetPw);
+      setPassword('');
+      setResetCode('');
+      setResetPw('');
+      setResetPw2('');
+      setAuthMode('login');
+      setAuthMsg('密码已重置，请使用新密码登录');
+    } catch (err) {
+      setAuthErr(err instanceof Error ? err.message : '重置密码失败');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleChangeEmail(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = nextEmail.trim().toLowerCase();
+    if (!trimmed) {
+      notify('请输入新邮箱地址', 'error');
+      return;
+    }
+    try {
+      const res = await client.changeAdminEmail(emailCurPw, trimmed);
+      localStorage.setItem('sb_admin_email', res.email);
+      setEmail(res.email);
+      setShowChangeEmail(false);
+      setEmailCurPw('');
+      setNextEmail('');
+      notify(`管理员邮箱已更新为 ${res.email}`);
+      await loadAll();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '修改邮箱失败', 'error');
     }
   }
 
@@ -488,34 +573,130 @@ export default function App() {
   if (!token) {
     return (
       <div className="login-shell">
-        <form className="login-card" onSubmit={handleLogin}>
-          <div className="brand-row">
-            <img src="./logo.svg" alt="飞羽加速" width={36} height={36} style={{ borderRadius: 9, flexShrink: 0 }} />
-            <div>
-              <div style={{ fontWeight: 700, fontSize: 17 }}>飞羽加速</div>
-              <div style={{ fontSize: 12, color: 'var(--muted)' }}>管理后台</div>
+        {authMode === 'login' ? (
+          <form className="login-card" onSubmit={handleLogin}>
+            <div className="brand-row">
+              <img src="./logo.svg" alt="飞羽加速" width={36} height={36} style={{ borderRadius: 9, flexShrink: 0 }} />
+              <div>
+                <div style={{ fontWeight: 700, fontSize: 17 }}>飞羽加速</div>
+                <div style={{ fontSize: 12, color: 'var(--muted)' }}>管理后台</div>
+              </div>
             </div>
-          </div>
 
-          <div className="field">
-            <label>控制面地址</label>
-            <input value={apiBase} onChange={(e) => setApiBase(e.target.value)} required />
-          </div>
-          <div className="field">
-            <label>管理员邮箱</label>
-            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
-          </div>
-          <div className="field">
-            <label>管理员密码</label>
-            <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
-          </div>
+            <div className="field">
+              <label>控制面地址</label>
+              <input value={apiBase} onChange={(e) => setApiBase(e.target.value)} required />
+            </div>
+            <div className="field">
+              <label>管理员邮箱</label>
+              <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+            </div>
+            <div className="field">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <label style={{ marginBottom: 0 }}>管理员密码</label>
+                <button
+                  type="button"
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    color: '#38bdf8',
+                    fontSize: 12,
+                    cursor: 'pointer',
+                    padding: 0,
+                  }}
+                  onClick={() => {
+                    setAuthErr('');
+                    setAuthMsg('');
+                    setAuthMode('reset');
+                  }}
+                >
+                  忘记密码？
+                </button>
+              </div>
+              <input
+                type="password"
+                style={{ marginTop: 6 }}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+              />
+            </div>
 
-          {authErr && <div style={{ color: '#fca5a5', fontSize: 13, marginBottom: 12 }}>{authErr}</div>}
+            {authErr && <div style={{ color: '#fca5a5', fontSize: 13, marginBottom: 12 }}>{authErr}</div>}
+            {authMsg && <div style={{ color: '#6ee7b7', fontSize: 13, marginBottom: 12 }}>{authMsg}</div>}
 
-          <button className="btn btn-primary" style={{ width: '100%', padding: '10px 14px' }} disabled={loading}>
-            {loading ? '登录中...' : '进入管理后台'}
-          </button>
-        </form>
+            <button className="btn btn-primary" style={{ width: '100%', padding: '10px 14px' }} disabled={loading}>
+              {loading ? '登录中...' : '进入管理后台'}
+            </button>
+          </form>
+        ) : (
+          <form className="login-card" onSubmit={handleResetPassword}>
+            <div className="brand-row">
+              <img src="./logo.svg" alt="飞羽加速" width={36} height={36} style={{ borderRadius: 9, flexShrink: 0 }} />
+              <div>
+                <div style={{ fontWeight: 700, fontSize: 17 }}>找回管理员密码</div>
+                <div style={{ fontSize: 12, color: 'var(--muted)' }}>通过绑定邮箱验证码重置</div>
+              </div>
+            </div>
+
+            <div className="field">
+              <label>控制面地址</label>
+              <input value={apiBase} onChange={(e) => setApiBase(e.target.value)} required />
+            </div>
+            <div className="field">
+              <label>管理员邮箱</label>
+              <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+            </div>
+            <div className="field">
+              <label>邮箱验证码（6 位）</label>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input
+                  value={resetCode}
+                  onChange={(e) => setResetCode(e.target.value)}
+                  maxLength={6}
+                  placeholder="请输入 6 位验证码"
+                  required
+                />
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+                  disabled={sendingResetCode || resetCooldown > 0}
+                  onClick={() => void handleSendResetCode()}
+                >
+                  {sendingResetCode ? '发送中...' : resetCooldown > 0 ? `${resetCooldown}s 后重发` : '发送验证码'}
+                </button>
+              </div>
+            </div>
+            <div className="field">
+              <label>新密码（至少 6 位，推荐 8 位）</label>
+              <input type="password" minLength={6} value={resetPw} onChange={(e) => setResetPw(e.target.value)} required />
+            </div>
+            <div className="field">
+              <label>确认新密码</label>
+              <input type="password" minLength={6} value={resetPw2} onChange={(e) => setResetPw2(e.target.value)} required />
+            </div>
+
+            {authErr && <div style={{ color: '#fca5a5', fontSize: 13, marginBottom: 12 }}>{authErr}</div>}
+            {authMsg && <div style={{ color: '#6ee7b7', fontSize: 13, marginBottom: 12 }}>{authMsg}</div>}
+
+            <button className="btn btn-primary" style={{ width: '100%', padding: '10px 14px' }} disabled={loading}>
+              {loading ? '重置中...' : '确认重置密码'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ width: '100%', marginTop: 8 }}
+              onClick={() => {
+                setAuthErr('');
+                setAuthMsg('');
+                setAuthMode('login');
+              }}
+            >
+              返回密码登录
+            </button>
+          </form>
+        )}
       </div>
     );
   }
@@ -611,6 +792,30 @@ export default function App() {
         </button>
 
         <div style={{ marginTop: 'auto', paddingTop: 12, borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div
+            style={{
+              fontSize: 11,
+              color: 'var(--muted)',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              padding: '0 2px',
+            }}
+            title={users.find((u) => u.role === 'admin')?.email || email}
+          >
+            {users.find((u) => u.role === 'admin')?.email || email}
+          </div>
+          <button
+            className="btn btn-sm"
+            style={{ width: '100%' }}
+            onClick={() => {
+              setNextEmail(users.find((u) => u.role === 'admin')?.email || email);
+              setEmailCurPw('');
+              setShowChangeEmail(true);
+            }}
+          >
+            <Settings size={13} /> 修改管理员邮箱
+          </button>
           <button className="btn btn-sm" style={{ width: '100%' }} onClick={() => setShowChangePw(true)}>
             <Lock size={13} /> 修改管理员密码
           </button>
@@ -1547,6 +1752,35 @@ export default function App() {
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
               <button type="button" className="btn" onClick={() => setShowNodeModal(false)}>取消</button>
               <button type="submit" className="btn btn-primary">{editingNodeId ? '保存修改' : '确认添加'}</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {showChangeEmail && (
+        <div className="modal-backdrop" onClick={() => setShowChangeEmail(false)}>
+          <form className="modal-card" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()} onSubmit={handleChangeEmail}>
+            <h3 style={{ marginTop: 0 }}>修改管理员邮箱</h3>
+            <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 12 }}>
+              修改后请使用新邮箱登录后台；忘记密码时将向此邮箱发送 6 位找回验证码。
+            </div>
+            <div className="field">
+              <label>当前密码</label>
+              <input type="password" value={emailCurPw} onChange={(e) => setEmailCurPw(e.target.value)} required />
+            </div>
+            <div className="field">
+              <label>新管理员邮箱</label>
+              <input
+                type="email"
+                value={nextEmail}
+                onChange={(e) => setNextEmail(e.target.value)}
+                placeholder="name@example.com"
+                required
+              />
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button type="button" className="btn" onClick={() => setShowChangeEmail(false)}>取消</button>
+              <button type="submit" className="btn btn-primary">确认修改</button>
             </div>
           </form>
         </div>

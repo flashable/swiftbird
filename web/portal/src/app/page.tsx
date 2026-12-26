@@ -28,6 +28,7 @@ import {
   CopyIcon,
   DevicesIcon,
   DownloadIcon,
+  GitHubIcon,
   GlobeIcon,
   InfoIcon,
   MenuIcon,
@@ -54,6 +55,8 @@ function resolveApiBase(): string {
 }
 
 const TELEGRAM_URL = 'https://t.me/+g_z0-MwpD6M2YTRl';
+const GITHUB_REPO_URL = 'https://github.com/flashable/swiftbird';
+const GITHUB_RELEASES_URL = 'https://github.com/flashable/swiftbird/releases';
 const SECTION_IDS = ['features', 'download', 'pricing', 'faq'] as const;
 type SectionId = (typeof SECTION_IDS)[number];
 
@@ -658,8 +661,30 @@ export default function HomePage() {
                         className={`btn btn-sm btn-full ${isRec ? 'btn-primary' : ''}`}
                       >
                         <DownloadIcon size={14} />
-                        <span>{meta.ctaLabel}</span>
+                        <span>
+                          {meta.key === 'macos' && rel?.arch === 'arm64'
+                            ? locale === 'zh'
+                              ? '下载 Apple Silicon (.dmg)'
+                              : 'Download Apple Silicon (.dmg)'
+                            : meta.ctaLabel}
+                        </span>
                       </a>
+
+                      {meta.key === 'macos' &&
+                        rel?.arch === 'arm64' &&
+                        rel.download_url?.includes('-arm64.dmg') && (
+                          <a
+                            href={rel.download_url.replace('-arm64.dmg', '-x64.dmg')}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="btn btn-sm btn-full"
+                          >
+                            <DownloadIcon size={14} />
+                            <span>
+                              {locale === 'zh' ? 'Intel 芯片版 (x64 .dmg)' : 'Intel Mac (x64 .dmg)'}
+                            </span>
+                          </a>
+                        )}
 
                       {rel?.sha256 ? (
                         <button
@@ -858,6 +883,24 @@ export default function HomePage() {
               <a href="#download">{t.nav.download}</a>
               <a href="#pricing">{t.nav.pricing}</a>
               <a href="#faq">{t.nav.faq}</a>
+              <a
+                href={GITHUB_RELEASES_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="footer-tg"
+              >
+                <DownloadIcon size={14} />
+                <span>{t.footer.releases}</span>
+              </a>
+              <a
+                href={GITHUB_REPO_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="footer-tg"
+              >
+                <GitHubIcon size={15} />
+                <span>{t.footer.github}</span>
+              </a>
               <a
                 href={TELEGRAM_URL}
                 target="_blank"

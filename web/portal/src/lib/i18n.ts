@@ -116,6 +116,8 @@ export interface PortalDictionary {
     brandLine: string;
     platforms: string;
     telegram: string;
+    github: string;
+    releases: string;
     backToTop: string;
     copyright: string;
   };
@@ -296,6 +298,8 @@ export const DICT: Record<Locale, PortalDictionary> = {
       brandLine: '飞羽加速 SwiftBird',
       platforms: 'Windows / macOS / Android / iOS / HarmonyOS NEXT',
       telegram: 'Telegram 群',
+      github: 'GitHub 仓库',
+      releases: '版本下载',
       backToTop: '回到顶部',
       copyright: '© 2026 SwiftBird',
     },
@@ -474,6 +478,8 @@ export const DICT: Record<Locale, PortalDictionary> = {
       brandLine: 'SwiftBird',
       platforms: 'Windows · macOS · Android · iOS · HarmonyOS NEXT',
       telegram: 'Telegram Group',
+      github: 'GitHub',
+      releases: 'Releases',
       backToTop: 'Back to top',
       copyright: '© 2026 SwiftBird',
     },

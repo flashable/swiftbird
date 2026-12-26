@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/mail"
 	"strconv"
 	"strings"
 	"time"
@@ -142,6 +143,54 @@ func (s *Server) handleAdminChangePassword(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"updated": true})
+}
+
+func (s *Server) handleAdminChangeEmail(c *gin.Context) {
+	var req struct {
+		CurrentPassword string `json:"current_password" binding:"required"`
+		NewEmail        string `json:"new_email" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请填写当前密码与新邮箱地址"})
+		return
+	}
+	newEmail := strings.ToLower(strings.TrimSpace(req.NewEmail))
+	addr, err := mail.ParseAddress(newEmail)
+	if err != nil || strings.ToLower(addr.Address) != newEmail || !strings.Contains(newEmail, "@") || strings.Contains(newEmail, " ") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请输入有效的邮箱地址"})
+		return
+	}
+	parts := strings.Split(newEmail, "@")
+	if len(parts) != 2 || parts[0] == "" || !strings.Contains(parts[1], ".") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请输入有效的邮箱地址"})
+		return
+	}
+
+	var user model.User
+	if err := s.db.First(&user, currentUID(c)).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "管理员账号不存在"})
+		return
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.CurrentPassword)); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "当前密码不正确"})
+		return
+	}
+	if user.Email != nil && strings.EqualFold(*user.Email, newEmail) {
+		c.JSON(http.StatusOK, gin.H{"updated": true, "email": newEmail})
+		return
+	}
+
+	var exists int64
+	s.db.Model(&model.User{}).Where("id <> ? AND LOWER(email) = ?", user.ID, newEmail).Count(&exists)
+	if exists > 0 {
+		c.JSON(http.StatusConflict, gin.H{"error": "该邮箱已被其他账号使用"})
+		return
+	}
+	if err := s.db.Model(&user).Update("email", newEmail).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"updated": true, "email": newEmail})
 }
 
 func (s *Server) handleAdminUpdateSubscription(c *gin.Context) {

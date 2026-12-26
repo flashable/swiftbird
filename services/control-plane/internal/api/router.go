@@ -2,6 +2,7 @@ package api
 
 import (
 	"crypto/subtle"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -180,11 +181,15 @@ func (s *Server) Router() *gin.Engine {
 
 		// Admin Management API
 		admin := v1.Group("/admin")
+		if s.cfg.AdminLoopbackOnly {
+			admin.Use(loopbackOnlyMiddleware())
+		}
 		admin.Use(s.authMiddleware(), s.requireAnyRole("admin"))
 		{
 			admin.GET("/dashboard", s.handleAdminDashboard)
 			admin.GET("/analytics", s.handleAdminAnalytics)
 			admin.POST("/change-password", s.handleAdminChangePassword)
+			admin.POST("/change-email", s.handleAdminChangeEmail)
 			admin.GET("/users", s.handleAdminListUsers)
 			admin.PATCH("/users/:id/subscription", s.handleAdminUpdateSubscription)
 			admin.PATCH("/users/:id/status", s.handleAdminUpdateUserStatus)
@@ -262,19 +267,48 @@ func (s *Server) Router() *gin.Engine {
 
 	// Optional embedded static consoles (ultra-light single-binary production deployment)
 	if s.cfg.AdminDistDir != "" {
-		mountSPA(r, "/admin", s.cfg.AdminDistDir)
-		r.GET("/", func(c *gin.Context) {
-			c.Redirect(http.StatusTemporaryRedirect, "/admin/")
-		})
+		var adminGuard gin.HandlerFunc
+		if s.cfg.AdminLoopbackOnly {
+			adminGuard = loopbackOnlyMiddleware()
+		}
+		mountSPA(r, "/admin", s.cfg.AdminDistDir, adminGuard)
+		if adminGuard != nil {
+			r.GET("/", adminGuard, func(c *gin.Context) {
+				c.Redirect(http.StatusTemporaryRedirect, "/admin/")
+			})
+		} else {
+			r.GET("/", func(c *gin.Context) {
+				c.Redirect(http.StatusTemporaryRedirect, "/admin/")
+			})
+		}
 	}
 	if s.cfg.AgentDistDir != "" {
-		mountSPA(r, "/agent", s.cfg.AgentDistDir)
+		mountSPA(r, "/agent", s.cfg.AgentDistDir, nil)
 	}
 
 	return r
 }
 
-func mountSPA(r *gin.Engine, prefix, distDir string) {
+func loopbackOnlyMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if strings.TrimSpace(c.GetHeader("X-Forwarded-For")) != "" || strings.TrimSpace(c.GetHeader("X-Real-IP")) != "" {
+			c.AbortWithStatus(http.StatusNotFound)
+			return
+		}
+		host, _, err := net.SplitHostPort(c.Request.RemoteAddr)
+		if err != nil {
+			host = c.Request.RemoteAddr
+		}
+		ip := net.ParseIP(strings.TrimSpace(host))
+		if ip == nil || !ip.IsLoopback() {
+			c.AbortWithStatus(http.StatusNotFound)
+			return
+		}
+		c.Next()
+	}
+}
+
+func mountSPA(r *gin.Engine, prefix, distDir string, guard gin.HandlerFunc) {
 	cleanDir, err := filepath.Abs(distDir)
 	if err != nil {
 		return
@@ -283,10 +317,10 @@ func mountSPA(r *gin.Engine, prefix, distDir string) {
 	if _, err := os.Stat(indexPath); err != nil {
 		return
 	}
-	r.GET(prefix, func(c *gin.Context) {
+	redirectHandler := func(c *gin.Context) {
 		c.Redirect(http.StatusMovedPermanently, prefix+"/")
-	})
-	r.GET(prefix+"/*filepath", func(c *gin.Context) {
+	}
+	fileHandler := func(c *gin.Context) {
 		rel := strings.TrimPrefix(c.Param("filepath"), "/")
 		if rel == "" {
 			c.Header("Cache-Control", "no-cache")
@@ -307,7 +341,14 @@ func mountSPA(r *gin.Engine, prefix, distDir string) {
 		}
 		c.Header("Cache-Control", "no-cache")
 		c.File(indexPath)
-	})
+	}
+	if guard != nil {
+		r.GET(prefix, guard, redirectHandler)
+		r.GET(prefix+"/*filepath", guard, fileHandler)
+	} else {
+		r.GET(prefix, redirectHandler)
+		r.GET(prefix+"/*filepath", fileHandler)
+	}
 }
 
 func originAllowed(origin string, patterns []string) bool {

@@ -16,6 +16,7 @@ type Config struct {
 	SQLitePath            string
 	AllowSQLiteInProd     bool
 	AdminDistDir          string
+	AdminLoopbackOnly     bool
 	AgentDistDir          string
 	RedisAddr             string
 	RedisPassword         string
@@ -40,6 +41,7 @@ func Load() (*Config, error) {
 		SQLitePath:            getEnv("SQLITE_PATH", "./tmp/swiftbird_dev.db"),
 		AllowSQLiteInProd:     strings.EqualFold(getEnv("ALLOW_SQLITE_IN_PROD", "false"), "true"),
 		AdminDistDir:          strings.TrimSpace(os.Getenv("ADMIN_DIST_DIR")),
+		AdminLoopbackOnly:     strings.EqualFold(getEnv("ADMIN_LOOPBACK_ONLY", "false"), "true"),
 		AgentDistDir:          strings.TrimSpace(os.Getenv("AGENT_DIST_DIR")),
 		RedisAddr:             strings.TrimSpace(os.Getenv("REDIS_ADDR")),
 		RedisPassword:         os.Getenv("REDIS_PASSWORD"),

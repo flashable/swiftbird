@@ -109,9 +109,24 @@ export class SwiftBirdApiClient {
       brand: string;
       brand_cn: string;
       email_code_enabled: boolean;
+      password_reset_enabled?: boolean;
       payment_channels: string[];
       payment_methods: PublicPaymentMethod[];
     }>('/api/v1/bootstrap');
+  }
+
+  sendPasswordResetCode(email: string) {
+    return this.request<{ sent: boolean; cooldown_seconds?: number }>('/api/v1/auth/password/send-code', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+  }
+
+  resetPassword(email: string, code: string, new_password: string) {
+    return this.request<{ reset: boolean }>('/api/v1/auth/password/reset', {
+      method: 'POST',
+      body: JSON.stringify({ email, code, new_password }),
+    });
   }
 
   listLatestReleases() {
@@ -543,6 +558,13 @@ export class SwiftBirdApiClient {
     return this.request<{ updated: boolean }>('/api/v1/admin/change-password', {
       method: 'POST',
       body: JSON.stringify({ current_password, new_password }),
+    });
+  }
+
+  changeAdminEmail(current_password: string, new_email: string) {
+    return this.request<{ updated: boolean; email: string }>('/api/v1/admin/change-email', {
+      method: 'POST',
+      body: JSON.stringify({ current_password, new_email }),
     });
   }
 
