@@ -34,15 +34,16 @@ type WebhookResult struct {
 
 // CheckoutRequest carries normalized parameters needed by real official payment APIs.
 type CheckoutRequest struct {
-	OrderNo     string
-	AmountCents int64
-	Currency    string
-	PlanName    string
-	PayMode     string // qr | app | h5 | web | auto
-	ClientIP    string
-	NotifyURL   string
-	ReturnURL   string
-	CancelURL   string
+	OrderNo      string
+	AmountCents  int64
+	Currency     string
+	PlanName     string
+	DurationDays int
+	PayMode      string // qr | app | h5 | web | subscription | auto
+	ClientIP     string
+	NotifyURL    string
+	ReturnURL    string
+	CancelURL    string
 }
 
 // PublicPaymentMethod is returned to clients via /api/v1/bootstrap ("configure one, show one").

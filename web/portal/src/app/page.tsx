@@ -945,10 +945,10 @@ export default function HomePage() {
                 <h2>{t.pricing.title}</h2>
                 <p className="section-sub">{t.pricing.subtitle}</p>
               </div>
-              <a href="#download" className="btn btn-sm">
+              <Link href="/checkout" className="btn btn-sm">
                 <span>{t.pricing.ctaTop}</span>
                 <ArrowRightIcon size={14} />
-              </a>
+              </Link>
             </div>
 
             {loading ? (
@@ -1041,12 +1041,12 @@ export default function HomePage() {
                         </li>
                       </ul>
 
-                      <a
-                        href="#download"
+                      <Link
+                        href={`/checkout?plan=${encodeURIComponent(p.code)}`}
                         className={`btn btn-full ${featured ? 'btn-primary' : ''}`}
                       >
                         {t.pricing.cardCta}
-                      </a>
+                      </Link>
                     </article>
                   );
                 })}

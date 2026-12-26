@@ -27,7 +27,7 @@ func NewStripeProvider(cfg ChannelRuntime) *StripeProvider {
 
 func (p *StripeProvider) Channel() string          { return "stripe" }
 func (p *StripeProvider) DisplayName() string      { return "Stripe / 国际卡" }
-func (p *StripeProvider) SupportedModes() []string { return []string{"web"} }
+func (p *StripeProvider) SupportedModes() []string { return []string{"web", "subscription"} }
 
 func (p *StripeProvider) IsConfigured() bool {
 	return strings.TrimSpace(p.cfg.APIKey) != "" && strings.TrimSpace(p.cfg.Secret) != ""
@@ -60,18 +60,31 @@ func (p *StripeProvider) CreateCheckout(req CheckoutRequest) (map[string]any, er
 	}
 	cur := strings.ToLower(strings.TrimSpace(req.Currency))
 	if cur == "" {
-		cur = "cny"
+		cur = "usd"
 	}
 	planName := strings.TrimSpace(req.PlanName)
 	if planName == "" {
 		planName = "SwiftBird Subscription"
 	}
 
+	payMode := strings.ToLower(strings.TrimSpace(req.PayMode))
+	isSubscription := payMode == "subscription" && req.DurationDays > 0
+
 	form := url.Values{}
-	form.Set("mode", "payment")
+	if isSubscription {
+		form.Set("mode", "subscription")
+		form.Set("subscription_data[metadata][order_no]", req.OrderNo)
+		interval, count := stripeRecurringInterval(req.DurationDays)
+		form.Set("line_items[0][price_data][recurring][interval]", interval)
+		if count > 1 {
+			form.Set("line_items[0][price_data][recurring][interval_count]", strconv.Itoa(count))
+		}
+	} else {
+		form.Set("mode", "payment")
+		form.Set("payment_intent_data[metadata][order_no]", req.OrderNo)
+	}
 	form.Set("client_reference_id", req.OrderNo)
 	form.Set("metadata[order_no]", req.OrderNo)
-	form.Set("payment_intent_data[metadata][order_no]", req.OrderNo)
 	form.Set("success_url", successURL)
 	form.Set("cancel_url", cancelURL)
 	form.Set("line_items[0][quantity]", "1")
@@ -112,9 +125,13 @@ func (p *StripeProvider) CreateCheckout(req CheckoutRequest) (map[string]any, er
 	if err := json.Unmarshal(raw, &parsed); err != nil || parsed.URL == "" {
 		return nil, errors.New("Stripe 未返回 Checkout URL")
 	}
+	respMode := "web"
+	if isSubscription {
+		respMode = "subscription"
+	}
 	return map[string]any{
 		"channel":      "stripe",
-		"pay_mode":     "web",
+		"pay_mode":     respMode,
 		"order_no":     req.OrderNo,
 		"amount_cents": req.AmountCents,
 		"currency":     cur,
@@ -122,6 +139,24 @@ func (p *StripeProvider) CreateCheckout(req CheckoutRequest) (map[string]any, er
 		"checkout_url": parsed.URL,
 		"pay_url":      parsed.URL,
 	}, nil
+}
+
+func stripeRecurringInterval(durationDays int) (string, int) {
+	switch {
+	case durationDays >= 350:
+		return "year", 1
+	case durationDays >= 175 && durationDays <= 190:
+		return "month", 6
+	case durationDays >= 85 && durationDays <= 100:
+		return "month", 3
+	case durationDays >= 28 && durationDays <= 35:
+		return "month", 1
+	default:
+		if durationDays < 1 {
+			return "month", 1
+		}
+		return "day", durationDays
+	}
 }
 
 func (p *StripeProvider) VerifyWebhook(headers map[string]string, body []byte) (*WebhookResult, error) {
@@ -178,13 +213,23 @@ func (p *StripeProvider) VerifyWebhook(headers map[string]string, body []byte) (
 		Type string `json:"type"`
 		Data struct {
 			Object struct {
-				ID                string            `json:"id"`
-				ClientReferenceID string            `json:"client_reference_id"`
-				PaymentStatus     string            `json:"payment_status"`
-				AmountTotal       int64             `json:"amount_total"`
-				AmountRefunded    int64             `json:"amount_refunded"`
-				Amount            int64             `json:"amount"`
-				Metadata          map[string]string `json:"metadata"`
+				ID                  string            `json:"id"`
+				ClientReferenceID   string            `json:"client_reference_id"`
+				PaymentStatus       string            `json:"payment_status"`
+				BillingReason       string            `json:"billing_reason"`
+				AmountTotal         int64             `json:"amount_total"`
+				AmountPaid          int64             `json:"amount_paid"`
+				AmountRefunded      int64             `json:"amount_refunded"`
+				Amount              int64             `json:"amount"`
+				Metadata            map[string]string `json:"metadata"`
+				SubscriptionDetails struct {
+					Metadata map[string]string `json:"metadata"`
+				} `json:"subscription_details"`
+				Parent struct {
+					SubscriptionDetails struct {
+						Metadata map[string]string `json:"metadata"`
+					} `json:"subscription_details"`
+				} `json:"parent"`
 			} `json:"object"`
 		} `json:"data"`
 	}
@@ -197,11 +242,20 @@ func (p *StripeProvider) VerifyWebhook(headers map[string]string, body []byte) (
 		orderNo = strings.TrimSpace(obj.Metadata["order_no"])
 	}
 	if orderNo == "" {
+		orderNo = strings.TrimSpace(obj.SubscriptionDetails.Metadata["order_no"])
+	}
+	if orderNo == "" {
+		orderNo = strings.TrimSpace(obj.Parent.SubscriptionDetails.Metadata["order_no"])
+	}
+	if orderNo == "" {
 		return nil, errors.New("Stripe 事件缺少 order_no")
 	}
 
 	ev := "charge"
 	amt := obj.AmountTotal
+	if amt == 0 {
+		amt = obj.AmountPaid
+	}
 	if amt == 0 {
 		amt = obj.Amount
 	}
@@ -210,6 +264,15 @@ func (p *StripeProvider) VerifyWebhook(headers map[string]string, body []byte) (
 		ev = "refund"
 		if obj.AmountRefunded > 0 {
 			amt = obj.AmountRefunded
+		}
+	case evt.Type == "invoice.paid" || evt.Type == "invoice.payment_succeeded":
+		// Initial subscription invoice is already fulfilled via checkout.session.completed.
+		if strings.EqualFold(obj.BillingReason, "subscription_create") {
+			return nil, fmt.Errorf("忽略首期订阅发票事件: %s", evt.Type)
+		}
+		ev = "renew"
+		if obj.AmountPaid > 0 {
+			amt = obj.AmountPaid
 		}
 	case evt.Type == "checkout.session.completed" || evt.Type == "checkout.session.async_payment_succeeded":
 		if obj.PaymentStatus != "" && obj.PaymentStatus != "paid" && evt.Type == "checkout.session.completed" {

@@ -284,13 +284,14 @@ func (s *BillingService) CreateOrderWithOptions(userID, planID uint, channel, pa
 	}
 
 	checkout, err := provider.CreateCheckout(payment.CheckoutRequest{
-		OrderNo:     order.OrderNo,
-		AmountCents: order.AmountCents,
-		Currency:    order.Currency,
-		PlanName:    plan.Name,
-		PayMode:     payMode,
-		ClientIP:    clientIP,
-		NotifyURL:   notifyURL,
+		OrderNo:      order.OrderNo,
+		AmountCents:  order.AmountCents,
+		Currency:     order.Currency,
+		PlanName:     plan.Name,
+		DurationDays: plan.DurationDays,
+		PayMode:      payMode,
+		ClientIP:     clientIP,
+		NotifyURL:    notifyURL,
 	})
 	if err != nil {
 		_ = s.db.Delete(order).Error
@@ -406,10 +407,91 @@ func (s *BillingService) ProcessWebhook(channel string, headers map[string]strin
 		var o model.Order
 		_ = s.db.Where("order_no = ?", res.OrderNo).First(&o).Error
 		return &o, res.EventType, nil
+	case "renew":
+		order, _, err := s.RenewOrder(res.OrderNo, provider.Channel(), res.ExternalTxID, res.AmountCents, res.RawPayload)
+		return order, res.EventType, err
 	default:
 		order, _, err := s.CompleteOrder(res.OrderNo, provider.Channel(), res.ExternalTxID, res.RawPayload)
 		return order, res.EventType, err
 	}
+}
+
+// RenewOrder idempotently creates a distinct renewal order from an original subscription order,
+// extends the user's subscription, and credits single-tier renewal commissions under hold controls.
+func (s *BillingService) RenewOrder(originOrderNo, channel, externalTxID string, amountCents int64, rawPayload string) (*model.Order, *model.Subscription, error) {
+	var (
+		renewalOrder model.Order
+		sub          model.Subscription
+	)
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var existingTx model.PaymentTransaction
+		if externalTxID != "" {
+			if err := tx.Where("external_tx_id = ?", externalTxID).First(&existingTx).Error; err == nil {
+				_ = tx.Where("order_no = ?", existingTx.OrderNo).First(&renewalOrder).Error
+				if renewalOrder.UserID > 0 {
+					_ = tx.Where("user_id = ?", renewalOrder.UserID).First(&sub).Error
+				}
+				return nil
+			}
+		}
+
+		var origin model.Order
+		if err := tx.Where("order_no = ?", strings.TrimSpace(originOrderNo)).First(&origin).Error; err != nil {
+			return errors.New("origin subscription order not found")
+		}
+		var plan model.Plan
+		if err := tx.First(&plan, origin.PlanID).Error; err != nil {
+			return err
+		}
+
+		chargeAmt := amountCents
+		if chargeAmt <= 0 {
+			chargeAmt = plan.PriceCents
+		}
+		now := time.Now().UTC()
+		renewalOrder = model.Order{
+			OrderNo:     generateOrderNo(),
+			UserID:      origin.UserID,
+			PlanID:      origin.PlanID,
+			Channel:     channel,
+			AmountCents: chargeAmt,
+			Currency:    origin.Currency,
+			Status:      "provisioned",
+			ExternalRef: externalTxID,
+			PaidAt:      &now,
+		}
+		if err := tx.Create(&renewalOrder).Error; err != nil {
+			return err
+		}
+
+		ptx := model.PaymentTransaction{
+			OrderNo:      renewalOrder.OrderNo,
+			Channel:      channel,
+			ExternalTxID: externalTxID,
+			EventType:    "renew",
+			AmountCents:  chargeAmt,
+			RawPayload:   rawPayload,
+			Verified:     true,
+		}
+		if err := tx.Create(&ptx).Error; err != nil {
+			return err
+		}
+
+		appliedSub, err := applyPlanToSubscriptionTx(tx, origin.UserID, &plan)
+		if err != nil {
+			return err
+		}
+		sub = *appliedSub
+
+		if err := s.recordCommissionsAndInviteBonusTx(tx, &renewalOrder); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return &renewalOrder, &sub, nil
 }
 
 // CompleteOrder atomically marks an order paid, provisions/extends subscription,
