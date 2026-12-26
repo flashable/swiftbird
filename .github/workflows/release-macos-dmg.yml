@@ -112,10 +112,15 @@ jobs:
             cp "/tmp/sb_build/sing-box-${GO_ARCH}" "$APP/Contents/MacOS/sing-box"
             chmod +x "$APP/Contents/MacOS/swiftbird-core" "$APP/Contents/MacOS/sing-box"
 
+            # Ensure localized display name & icon bundle verification
+            /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName 飞羽加速" "$APP/Contents/Info.plist" || true
+            /usr/libexec/PlistBuddy -c "Set :CFBundleName 飞羽加速" "$APP/Contents/Info.plist" || true
+            ls -lh "$APP/Contents/Resources/"*.icns
+
             # Ad-hoc sign so Apple Silicon executes cleanly without a paid Developer ID cert.
             codesign --force --deep --sign - "$APP"
 
-            cp -R "$APP" "$STAGE/SwiftBird.app"
+            cp -R "$APP" "$STAGE/飞羽加速.app"
             ln -s /Applications "$STAGE/Applications"
             hdiutil create -volname "飞羽加速 SwiftBird" -srcfolder "$STAGE" -ov -format UDZO "$OUT_DIR/$DMG_NAME"
             shasum -a 256 "$OUT_DIR/$DMG_NAME" | tee "$OUT_DIR/$DMG_NAME.sha256"
