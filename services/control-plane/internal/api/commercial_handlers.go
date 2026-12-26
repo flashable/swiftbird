@@ -130,7 +130,7 @@ func (s *Server) handleValidateCoupon(c *gin.Context) {
 	}
 	if raw := c.GetHeader("Authorization"); strings.HasPrefix(raw, "Bearer ") {
 		if claims, err := s.auth.ParseToken(strings.TrimSpace(strings.TrimPrefix(raw, "Bearer "))); err == nil {
-			if err := s.billing.CheckCouponReferrerConflict(claims.UserID); err != nil {
+			if err := s.billing.CheckCouponReferrerConflict(claims.UserID, req.Code); err != nil {
 				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 				return
 			}
@@ -480,6 +480,7 @@ func (s *Server) handleAdminCreateCoupon(c *gin.Context) {
 		DiscountValue int64  `json:"discount_value" binding:"required"`
 		MinOrderCents int64  `json:"min_order_cents"`
 		MaxUses       int    `json:"max_uses"`
+		BoundAgentID  *uint  `json:"bound_agent_id"`
 		ValidDays     int    `json:"valid_days"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -492,6 +493,13 @@ func (s *Server) handleAdminCreateCoupon(c *gin.Context) {
 	if req.ValidDays <= 0 {
 		req.ValidDays = 90
 	}
+	if req.BoundAgentID != nil && *req.BoundAgentID > 0 {
+		var ap model.AgentProfile
+		if err := s.db.Where("user_id = ? AND status = ?", *req.BoundAgentID, "active").First(&ap).Error; err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "bound_agent_id does not match an active agent"})
+			return
+		}
+	}
 	exp := time.Now().UTC().Add(time.Duration(req.ValidDays) * 24 * time.Hour)
 	coupon := model.Coupon{
 		Code:          strings.ToUpper(strings.TrimSpace(req.Code)),
@@ -500,6 +508,7 @@ func (s *Server) handleAdminCreateCoupon(c *gin.Context) {
 		DiscountValue: req.DiscountValue,
 		MinOrderCents: req.MinOrderCents,
 		MaxUses:       req.MaxUses,
+		BoundAgentID:  req.BoundAgentID,
 		ExpireAt:      &exp,
 		Enabled:       true,
 	}

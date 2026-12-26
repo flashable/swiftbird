@@ -26,9 +26,14 @@ type Config struct {
 	ConfigSigningSeedHex  string
 	SeedAdminEmail        string
 	SeedAdminPassword     string
-	GuestTrialHours       int
-	GuestTrialTrafficGB   int
-	GuestTrialMaxDevices  int
+	GuestTrialHours             int
+	GuestTrialTrafficGB         int
+	GuestTrialMaxDevices        int
+	AffiliateHoldDays           int
+	AffiliateEnableL2           bool
+	AffiliateMinWithdrawalCents int64
+	InviteRewardDays            int
+	InviteRewardBoth            bool
 }
 
 func Load() (*Config, error) {
@@ -51,9 +56,14 @@ func Load() (*Config, error) {
 		ConfigSigningSeedHex:  strings.TrimSpace(os.Getenv("CONFIG_SIGNING_SEED_HEX")),
 		SeedAdminEmail:        getEnv("SEED_ADMIN_EMAIL", "admin@swiftbird.local"),
 		SeedAdminPassword:     getEnv("SEED_ADMIN_PASSWORD", "Admin@123456"),
-		GuestTrialHours:       getEnvInt("GUEST_TRIAL_HOURS", 87600),
-		GuestTrialTrafficGB:   getEnvInt("GUEST_TRIAL_TRAFFIC_GB", 3),
-		GuestTrialMaxDevices:  getEnvInt("GUEST_TRIAL_MAX_DEVICES", 2),
+		GuestTrialHours:             getEnvInt("GUEST_TRIAL_HOURS", 87600),
+		GuestTrialTrafficGB:         getEnvInt("GUEST_TRIAL_TRAFFIC_GB", 3),
+		GuestTrialMaxDevices:        getEnvInt("GUEST_TRIAL_MAX_DEVICES", 2),
+		AffiliateHoldDays:           getEnvInt("AFFILIATE_HOLD_DAYS", 35),
+		AffiliateEnableL2:           strings.EqualFold(getEnv("AFFILIATE_ENABLE_L2", "false"), "true"),
+		AffiliateMinWithdrawalCents: int64(getEnvInt("AFFILIATE_MIN_WITHDRAWAL_CENTS", 5000)),
+		InviteRewardDays:            getEnvInt("INVITE_REWARD_DAYS", 15),
+		InviteRewardBoth:            !strings.EqualFold(getEnv("INVITE_REWARD_BOTH", "true"), "false"),
 	}
 
 	if cfg.AppEnv == "production" {

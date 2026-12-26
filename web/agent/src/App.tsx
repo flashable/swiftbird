@@ -3,9 +3,33 @@ import { Copy, LogOut, RefreshCw, TrendingUp, Users, Wallet } from 'lucide-react
 import { SwiftBirdApiClient } from '@swiftbird/api-sdk';
 import type { AgentOverview, CommissionLedger, User, WithdrawalRequest } from '@swiftbird/shared-types';
 
-function formatCNY(cents: number): string {
-  return `¥${(cents / 100).toFixed(2)}`;
+function formatMoney(cents: number, currency = 'USD'): string {
+  const cur = currency.toUpperCase();
+  const value = (cents / 100).toFixed(2);
+  if (cur === 'CNY') return `¥${value}`;
+  if (cur === 'EUR') return `€${value}`;
+  if (cur === 'GBP') return `£${value}`;
+  return `$${value}`;
 }
+
+function resolvePortalBase(): string {
+  const configured = ((import.meta as { env?: Record<string, string> }).env?.VITE_PORTAL_BASE_URL || '').trim();
+  if (configured) return configured.replace(/\/+$/, '');
+  if (typeof window !== 'undefined') {
+    if (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost') {
+      return 'http://127.0.0.1:3000';
+    }
+    return window.location.origin;
+  }
+  return 'https://swiftbird.app';
+}
+
+const PAYOUT_PLACEHOLDERS: Record<string, string> = {
+  paypal: 'creator@example.com (PayPal email)',
+  wise: 'Wise email or account tag',
+  bank_wire: 'IBAN / SWIFT / Account number',
+  usdt_trc20: 'TRC20 wallet address (manual review)',
+};
 
 export default function App() {
   const [apiBase, setApiBase] = useState(() => {
@@ -17,11 +41,8 @@ export default function App() {
     return saved || defaultOrigin;
   });
   const [token, setToken] = useState<string | null>(() => localStorage.getItem('sb_agent_token'));
-  const isLocalDev =
-    typeof window !== 'undefined' &&
-    (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost');
-  const [email, setEmail] = useState('agent@swiftbird.local');
-  const [password, setPassword] = useState(() => (isLocalDev ? 'Agent@123456' : ''));
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [authErr, setAuthErr] = useState('');
   const [toast, setToast] = useState('');
 
@@ -30,8 +51,8 @@ export default function App() {
   const [referrals, setReferrals] = useState<User[]>([]);
   const [withdrawals, setWithdrawals] = useState<WithdrawalRequest[]>([]);
 
-  const [wdYuan, setWdYuan] = useState('20');
-  const [wdMethod, setWdMethod] = useState('usdt_trc20');
+  const [wdAmount, setWdAmount] = useState('50');
+  const [wdMethod, setWdMethod] = useState('paypal');
   const [wdAccount, setWdAccount] = useState('');
 
   const client = useMemo(() => new SwiftBirdApiClient(apiBase, token), [apiBase, token]);
@@ -54,8 +75,12 @@ export default function App() {
       setCommissions(cm.commissions);
       setReferrals(rf.referrals);
       setWithdrawals(wd.withdrawals);
+      if (ov.min_withdrawal_cents && ov.min_withdrawal_cents > 0) {
+        const minVal = (ov.min_withdrawal_cents / 100).toFixed(0);
+        setWdAmount((prev) => (Number(prev) < ov.min_withdrawal_cents! / 100 ? minVal : prev));
+      }
     } catch (e) {
-      notify(e instanceof Error ? e.message : '数据加载失败');
+      notify(e instanceof Error ? e.message : 'Failed to load partner data');
     }
   }, [token, client, notify]);
 
@@ -70,27 +95,27 @@ export default function App() {
       client.setBaseURL(apiBase);
       const res = await client.login(email, password);
       if (res.user.role !== 'agent' && res.user.role !== 'admin') {
-        setAuthErr('该账号尚未开通渠道代理权限');
+        setAuthErr('This account does not have affiliate partner access.');
         return;
       }
       localStorage.setItem('sb_agent_api', apiBase);
       localStorage.setItem('sb_agent_token', res.token);
       setToken(res.token);
     } catch (err) {
-      setAuthErr(err instanceof Error ? err.message : '登录失败');
+      setAuthErr(err instanceof Error ? err.message : 'Sign-in failed');
     }
   }
 
   async function handleWithdraw(e: React.FormEvent) {
     e.preventDefault();
     try {
-      const cents = Math.round(Number(wdYuan) * 100);
+      const cents = Math.round(Number(wdAmount) * 100);
       await client.requestWithdrawal(cents, wdMethod, wdAccount);
       setWdAccount('');
-      notify('提现申请已提交，等待财务审核打款');
+      notify('Payout request submitted for finance review.');
       await loadAll();
     } catch (err) {
-      notify(err instanceof Error ? err.message : '提现提交失败');
+      notify(err instanceof Error ? err.message : 'Payout request failed');
     }
   }
 
@@ -99,50 +124,54 @@ export default function App() {
       <div className="login-shell">
         <form className="login-card" onSubmit={handleLogin}>
           <div className="brand-row">
-            <img src="./logo.svg" alt="飞羽加速" width={36} height={36} style={{ borderRadius: 9, flexShrink: 0 }} />
+            <img src="./logo.svg" alt="SwiftBird" width={36} height={36} style={{ borderRadius: 9, flexShrink: 0 }} />
             <div>
-              <div style={{ fontWeight: 700, fontSize: 17 }}>飞羽加速代理后台</div>
-              <div style={{ fontSize: 12, color: 'var(--muted)' }}>推广数据与佣金提现</div>
+              <div style={{ fontWeight: 700, fontSize: 17 }}>SwiftBird Partner Portal</div>
+              <div style={{ fontSize: 12, color: 'var(--muted)' }}>Affiliate tracking &amp; payouts</div>
             </div>
           </div>
           <div className="field">
-            <label>控制面 API 地址</label>
+            <label>Control Plane API URL</label>
             <input value={apiBase} onChange={(e) => setApiBase(e.target.value)} required />
           </div>
           <div className="field">
-            <label>代理账号邮箱</label>
-            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+            <label>Partner Email</label>
+            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="partner@yourdomain.com" required />
           </div>
           <div className="field">
-            <label>登录密码</label>
+            <label>Password</label>
             <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
           </div>
           {authErr && <div style={{ color: '#fca5a5', fontSize: 13, marginBottom: 12 }}>{authErr}</div>}
           <button className="btn btn-primary" style={{ width: '100%', padding: '11px 14px' }}>
-            登录代理后台
+            Sign In
           </button>
         </form>
       </div>
     );
   }
 
-  const promoUrl = `http://127.0.0.1:3000/?ref=${overview?.profile.channel_code || ''}`;
+  const currency = overview?.currency || 'USD';
+  const minWithdrawalCents = overview?.min_withdrawal_cents ?? 5000;
+  const minWithdrawalMajor = minWithdrawalCents / 100;
+  const holdDays = overview?.hold_days ?? 35;
+  const promoUrl = `${resolvePortalBase()}/?ref=${encodeURIComponent(overview?.profile.channel_code || '')}`;
 
   return (
     <div style={{ maxWidth: 1180, margin: '0 auto', padding: '24px 20px' }}>
       <div className="topbar">
         <div className="brand-row" style={{ marginBottom: 0 }}>
-          <img src="./logo.svg" alt="飞羽加速" width={36} height={36} style={{ borderRadius: 9, flexShrink: 0 }} />
+          <img src="./logo.svg" alt="SwiftBird" width={36} height={36} style={{ borderRadius: 9, flexShrink: 0 }} />
           <div>
-            <div style={{ fontWeight: 700, fontSize: 18 }}>飞羽加速 · 渠道代理后台</div>
+            <div style={{ fontWeight: 700, fontSize: 18 }}>SwiftBird · Partner Portal</div>
             <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-              专属渠道码：{overview?.profile.channel_code} · 佣金比例：{((overview?.profile.commission_rate_bps || 0) / 100).toFixed(1)}%
+              Partner Code: {overview?.profile.channel_code} · Commission: {((overview?.profile.commission_rate_bps || 0) / 100).toFixed(1)}% · Hold: T+{holdDays}d
             </div>
           </div>
         </div>
         <div style={{ display: 'flex', gap: 10 }}>
           <button className="btn" onClick={() => void loadAll()}>
-            <RefreshCw size={14} /> 刷新
+            <RefreshCw size={14} /> Refresh
           </button>
           <button
             className="btn"
@@ -151,7 +180,7 @@ export default function App() {
               setToken(null);
             }}
           >
-            <LogOut size={14} /> 退出
+            <LogOut size={14} /> Sign Out
           </button>
         </div>
       </div>
@@ -160,41 +189,41 @@ export default function App() {
         <>
           <div className="card" style={{ marginBottom: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
             <div>
-              <div style={{ fontSize: 12, color: 'var(--muted)' }}>推广链接</div>
+              <div style={{ fontSize: 12, color: 'var(--muted)' }}>Your Referral Link (60-day attribution window)</div>
               <div className="mono" style={{ marginTop: 4, color: 'var(--accent)', fontSize: 14 }}>{promoUrl}</div>
             </div>
             <button
               className="btn btn-primary"
               onClick={() => {
                 void navigator.clipboard.writeText(promoUrl);
-                notify('已复制专属推广链接');
+                notify('Referral link copied');
               }}
             >
-              <Copy size={14} /> 复制推广链接
+              <Copy size={14} /> Copy Link
             </button>
           </div>
 
           <div className="kpi-grid">
             <div className="card">
-              <div className="kpi-label"><Users size={13} /> 累计邀请 / 付费转化</div>
+              <div className="kpi-label"><Users size={13} /> Signups / Paid Conversions</div>
               <div className="kpi-value">{overview.total_referrals} / {overview.paid_referrals}</div>
               <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 4 }}>
-                转化率 {overview.conversion_rate_pct.toFixed(1)}%
+                Conversion {overview.conversion_rate_pct.toFixed(1)}%
               </div>
             </div>
             <div className="card">
-              <div className="kpi-label"><Wallet size={13} /> 可提现余额</div>
-              <div className="kpi-value" style={{ color: 'var(--ok)' }}>{formatCNY(overview.available_cents)}</div>
+              <div className="kpi-label"><Wallet size={13} /> Available Balance</div>
+              <div className="kpi-value" style={{ color: 'var(--ok)' }}>{formatMoney(overview.available_cents, currency)}</div>
             </div>
             <div className="card">
-              <div className="kpi-label"><TrendingUp size={13} /> 冻结中（T+7 防退款期）</div>
-              <div className="kpi-value" style={{ color: 'var(--warn)' }}>{formatCNY(overview.frozen_cents)}</div>
+              <div className="kpi-label"><TrendingUp size={13} /> Pending Hold (T+{holdDays}d)</div>
+              <div className="kpi-value" style={{ color: 'var(--warn)' }}>{formatMoney(overview.frozen_cents, currency)}</div>
             </div>
             <div className="card">
-              <div className="kpi-label">已打款 / 退款冲正</div>
-              <div className="kpi-value">{formatCNY(overview.withdrawn_cents)}</div>
+              <div className="kpi-label">Paid Out / Chargebacks</div>
+              <div className="kpi-value">{formatMoney(overview.withdrawn_cents, currency)}</div>
               <div style={{ fontSize: 12, color: '#fca5a5', marginTop: 4 }}>
-                冲正 {formatCNY(overview.clawed_back_cents)}
+                Clawed back {formatMoney(overview.clawed_back_cents, currency)}
               </div>
             </div>
           </div>
@@ -202,46 +231,60 @@ export default function App() {
       )}
 
       <div className="card" style={{ marginBottom: 16 }}>
-        <h3 style={{ marginTop: 0, fontSize: 15 }}>申请提现（最低 ¥10.00）</h3>
+        <h3 style={{ marginTop: 0, fontSize: 15 }}>Request Payout (Minimum {formatMoney(minWithdrawalCents, currency)})</h3>
         <form className="inline-form" onSubmit={handleWithdraw}>
           <div className="field" style={{ marginBottom: 0 }}>
-            <label>提现金额 (元)</label>
-            <input type="number" min={10} step="0.01" value={wdYuan} onChange={(e) => setWdYuan(e.target.value)} style={{ width: 120 }} required />
+            <label>Amount ({currency})</label>
+            <input
+              type="number"
+              min={minWithdrawalMajor}
+              step="0.01"
+              value={wdAmount}
+              onChange={(e) => setWdAmount(e.target.value)}
+              style={{ width: 130 }}
+              required
+            />
           </div>
           <div className="field" style={{ marginBottom: 0 }}>
-            <label>收款通道</label>
+            <label>Payout Method</label>
             <select value={wdMethod} onChange={(e) => setWdMethod(e.target.value)}>
+              <option value="paypal">PayPal</option>
+              <option value="wise">Wise</option>
+              <option value="bank_wire">Bank Wire (SWIFT/IBAN)</option>
               <option value="usdt_trc20">USDT (TRC20)</option>
-              <option value="alipay">支付宝</option>
-              <option value="bank">银行卡</option>
             </select>
           </div>
           <div className="field" style={{ marginBottom: 0, flex: 1 }}>
-            <label>收款账号 / 钱包地址</label>
-            <input value={wdAccount} onChange={(e) => setWdAccount(e.target.value)} placeholder="填写 TRC20 地址或支付宝账号" required />
+            <label>Payout Account</label>
+            <input
+              value={wdAccount}
+              onChange={(e) => setWdAccount(e.target.value)}
+              placeholder={PAYOUT_PLACEHOLDERS[wdMethod] || 'Enter payout account details'}
+              required
+            />
           </div>
-          <button type="submit" className="btn btn-primary">提交提现申请</button>
+          <button type="submit" className="btn btn-primary">Submit Payout</button>
         </form>
 
         <div className="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>申请单号</th>
-                <th>金额</th>
-                <th>渠道与账号</th>
-                <th>状态</th>
-                <th>审核备注</th>
+                <th>ID</th>
+                <th>Amount</th>
+                <th>Method &amp; Account</th>
+                <th>Status</th>
+                <th>Note</th>
               </tr>
             </thead>
             <tbody>
               {withdrawals.length === 0 ? (
-                <tr><td colSpan={5} style={{ color: 'var(--muted)' }}>暂无提现记录</td></tr>
+                <tr><td colSpan={5} style={{ color: 'var(--muted)' }}>No payout requests yet.</td></tr>
               ) : (
                 withdrawals.map((w) => (
                   <tr key={w.id}>
                     <td>#{w.id}</td>
-                    <td><strong>{formatCNY(w.amount_cents)}</strong></td>
+                    <td><strong>{formatMoney(w.amount_cents, currency)}</strong></td>
                     <td className="mono">{w.payout_method} · {w.payout_account}</td>
                     <td>
                       <span className={`badge ${w.status === 'paid' ? 'badge-ok' : w.status === 'rejected' ? 'badge-danger' : 'badge-warn'}`}>
@@ -259,58 +302,66 @@ export default function App() {
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(460px, 1fr))', gap: 16 }}>
         <div className="card">
-          <h3 style={{ marginTop: 0, fontSize: 15 }}>返佣流水 ({commissions.length})</h3>
+          <h3 style={{ marginTop: 0, fontSize: 15 }}>Commission Ledger ({commissions.length})</h3>
           <div className="table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th>层级</th>
-                  <th>订单 ID</th>
-                  <th>比例</th>
-                  <th>佣金</th>
-                  <th>状态</th>
+                  <th>Tier</th>
+                  <th>Order</th>
+                  <th>Rate</th>
+                  <th>Amount</th>
+                  <th>Status</th>
                 </tr>
               </thead>
               <tbody>
-                {commissions.map((c) => (
-                  <tr key={c.id}>
-                    <td>L{c.level}</td>
-                    <td>#{c.order_id}</td>
-                    <td>{(c.rate_bps / 100).toFixed(1)}%</td>
-                    <td><strong>{formatCNY(c.amount_cents)}</strong></td>
-                    <td>
-                      <span className={`badge ${c.status === 'available' || c.status === 'withdrawn' ? 'badge-ok' : c.status === 'clawed_back' ? 'badge-danger' : 'badge-warn'}`}>
-                        {c.status}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
+                {commissions.length === 0 ? (
+                  <tr><td colSpan={5} style={{ color: 'var(--muted)' }}>No commissions recorded yet.</td></tr>
+                ) : (
+                  commissions.map((c) => (
+                    <tr key={c.id}>
+                      <td>L{c.level}</td>
+                      <td>#{c.order_id}</td>
+                      <td>{(c.rate_bps / 100).toFixed(1)}%</td>
+                      <td><strong>{formatMoney(c.amount_cents, c.currency || currency)}</strong></td>
+                      <td>
+                        <span className={`badge ${c.status === 'available' || c.status === 'withdrawn' ? 'badge-ok' : c.status === 'clawed_back' ? 'badge-danger' : 'badge-warn'}`}>
+                          {c.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
         </div>
 
         <div className="card">
-          <h3 style={{ marginTop: 0, fontSize: 15 }}>直推用户列表 ({referrals.length})</h3>
+          <h3 style={{ marginTop: 0, fontSize: 15 }}>Referred Signups ({referrals.length})</h3>
           <div className="table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th>用户 ID</th>
-                  <th>账号</th>
-                  <th>当前套餐</th>
-                  <th>注册时间</th>
+                  <th>User ID</th>
+                  <th>Account</th>
+                  <th>Plan</th>
+                  <th>Joined</th>
                 </tr>
               </thead>
               <tbody>
-                {referrals.map((u) => (
-                  <tr key={u.id}>
-                    <td>#{u.id}</td>
-                    <td>{u.email || `游客:${u.guest_device_id}`}</td>
-                    <td>{u.subscription?.plan_name || '-'}</td>
-                    <td>{new Date(u.created_at).toLocaleDateString()}</td>
-                  </tr>
-                ))}
+                {referrals.length === 0 ? (
+                  <tr><td colSpan={4} style={{ color: 'var(--muted)' }}>No referred signups yet.</td></tr>
+                ) : (
+                  referrals.map((u) => (
+                    <tr key={u.id}>
+                      <td>#{u.id}</td>
+                      <td>{u.email || `Guest:${u.guest_device_id}`}</td>
+                      <td>{u.subscription?.plan_name || '-'}</td>
+                      <td>{new Date(u.created_at).toLocaleDateString()}</td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>

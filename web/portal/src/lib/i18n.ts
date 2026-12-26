@@ -115,6 +115,11 @@ export interface PortalDictionary {
   footer: {
     brandLine: string;
     platforms: string;
+    privacy: string;
+    terms: string;
+    refund: string;
+    noLogs: string;
+    affiliates: string;
     telegram: string;
     github: string;
     releases: string;
@@ -297,6 +302,11 @@ export const DICT: Record<Locale, PortalDictionary> = {
     footer: {
       brandLine: '飞羽加速 SwiftBird',
       platforms: 'Windows / macOS / Android / iOS / HarmonyOS NEXT',
+      privacy: '隐私政策',
+      terms: '服务条款',
+      refund: '退款政策',
+      noLogs: '无日志说明',
+      affiliates: '联盟合作',
       telegram: 'Telegram 群',
       github: 'GitHub 仓库',
       releases: '版本下载',
@@ -305,11 +315,11 @@ export const DICT: Record<Locale, PortalDictionary> = {
     },
   },
   en: {
-    metaTitle: 'SwiftBird — Cross-Platform Network Accelerator',
-    metaDescription: 'Apps for Windows, macOS, Android, iOS, and HarmonyOS NEXT. Install, tap once, and use one account across your devices.',
+    metaTitle: 'SwiftBird — One-Tap VPN with Smart Routing & Zero Setup',
+    metaDescription: 'Install, tap once, and protect every device with one account. Smart Routing keeps local apps direct, with SHA256-verified builds for Windows, macOS, Android, and iOS.',
     skipToContent: 'Skip to main content',
     brandName: 'SwiftBird',
-    brandSub: '飞羽加速',
+    brandSub: 'Smart VPN',
     nav: {
       download: 'Downloads',
       features: 'Features',
@@ -323,16 +333,16 @@ export const DICT: Record<Locale, PortalDictionary> = {
     noticePrefix: 'Notice',
     noticeClose: 'Dismiss notice',
     hero: {
-      eyebrow: 'Windows · macOS · Android · iOS · HarmonyOS NEXT',
-      titleLine1: 'Install, tap once,',
-      titleLine2: 'one account everywhere.',
-      desc: 'No config files or proxy settings. Open the app and press connect. Smart Routing keeps local apps direct by default.',
+      eyebrow: 'Windows · macOS · Android · iOS · No-Logs Policy',
+      titleLine1: 'One-tap VPN built',
+      titleLine2: 'for zero setup.',
+      desc: 'No config files or proxy tweaking. Smart Routing keeps local apps direct, with encrypted cross-platform apps synced under one account.',
       primaryCta: (osLabel, version) => `Download for ${osLabel}${version ? ` v${version}` : ''}`,
       secondaryCta: 'All Platforms',
       facts: [
-        { value: '3 GB', label: 'Free trial on new devices' },
+        { value: '3 GB Free', label: 'No card required to test' },
+        { value: '30-Day', label: 'Money-back guarantee' },
         { value: 'Up to 4', label: 'Devices online at once' },
-        { value: '5 Platforms', label: 'One account synced' },
       ],
     },
     preview: {
@@ -347,7 +357,7 @@ export const DICT: Record<Locale, PortalDictionary> = {
       modeSmartHint: 'Local direct',
       modeGlobal: 'Global Mode',
       modeGlobalHint: 'All traffic',
-      autoSelectTitle: 'Auto · Hong Kong 01',
+      autoSelectTitle: 'Auto · Frankfurt 01',
       autoSelectSub: 'Connects to the fastest available region',
       memberTitle: '2.82 GB trial data left',
       memberSub: '184 MB used · 2 devices',
@@ -450,44 +460,49 @@ export const DICT: Record<Locale, PortalDictionary> = {
     },
     faq: {
       title: 'FAQ',
-      subtitle: 'Common questions about installing and using SwiftBird.',
+      subtitle: 'Common questions about privacy, billing, and installing SwiftBird.',
       items: [
         {
-          q: 'How do I try it first?',
-          a: 'Download the app and open it. New devices get 3 GB of trial data automatically.',
+          q: 'How do I try it before paying?',
+          a: 'Download the app and open it. New devices receive 3 GB of free trial data automatically — no credit card required.',
+        },
+        {
+          q: 'Do you keep browsing logs?',
+          a: 'No. We never record browsing history, visited domains, DNS queries, or traffic contents. See our No-Logs Commitment page for full engineering details.',
+        },
+        {
+          q: 'What is your refund policy?',
+          a: 'First-time direct purchases are backed by a 30-day money-back guarantee. Contact support@swiftbird.app with your order number.',
         },
         {
           q: 'Can I use it on my phone and computer at the same time?',
-          a: 'Yes. Sign in with the same account on multiple devices.',
+          a: 'Yes. Sign in with the same account on up to 4 devices simultaneously across Windows, macOS, Android, and iOS.',
         },
         {
-          q: 'Will it slow down local apps?',
-          a: 'No. Smart Routing keeps local traffic on your direct connection by default.',
-        },
-        {
-          q: 'How do I update?',
-          a: 'The app notifies you on new versions. You can also download the latest file here and install over the old one.',
-        },
-        {
-          q: 'How do I verify an installer?',
-          a: 'Copy the SHA256 on the card and run the command inside "Install & verify".',
+          q: 'How do I verify an installer checksum?',
+          a: 'Copy the SHA256 on the download card and run the command inside "Install & verify" to confirm the binary is untouched.',
         },
       ],
     },
     footer: {
       brandLine: 'SwiftBird',
-      platforms: 'Windows · macOS · Android · iOS · HarmonyOS NEXT',
-      telegram: 'Telegram Group',
+      platforms: 'Cross-Platform Smart VPN',
+      privacy: 'Privacy Policy',
+      terms: 'Terms of Service',
+      refund: 'Refund Policy',
+      noLogs: 'No-Logs',
+      affiliates: 'Affiliates',
+      telegram: 'Community',
       github: 'GitHub',
       releases: 'Releases',
       backToTop: 'Back to top',
-      copyright: '© 2026 SwiftBird',
+      copyright: '© 2026 SwiftBird · support@swiftbird.app',
     },
   },
 };
 
 export function detectInitialLocale(): Locale {
-  if (typeof window === 'undefined') return 'zh';
+  if (typeof window === 'undefined') return 'en';
   try {
     const param = new URLSearchParams(window.location.search).get('lang')?.toLowerCase();
     if (param === 'en' || param === 'zh') return param;
@@ -500,8 +515,7 @@ export function detectInitialLocale(): Locale {
   } catch {
     // ignore storage errors
   }
-  const navLang = (window.navigator.language || '').toLowerCase();
-  return navLang.startsWith('zh') ? 'zh' : 'en';
+  return 'en';
 }
 
 export function formatFileSize(bytes: number | undefined, locale: Locale): string {
@@ -510,10 +524,11 @@ export function formatFileSize(bytes: number | undefined, locale: Locale): strin
 }
 
 export function formatMoney(cents: number, currency: string | undefined, locale: Locale, decimals = 0): string {
-  const cur = (currency || 'CNY').toUpperCase();
+  const cur = (currency || 'USD').toUpperCase();
   const value = (cents / 100).toFixed(decimals);
   if (cur === 'USD') return `$${value}`;
   if (cur === 'EUR') return `€${value}`;
+  if (cur === 'GBP') return `£${value}`;
   return locale === 'zh' ? `¥${value}` : `CN¥${value}`;
 }
 

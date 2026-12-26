@@ -1,8 +1,10 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
 import { SwiftBirdApiClient } from '@swiftbird/api-sdk';
 import type { Announcement, AppRelease, Plan } from '@swiftbird/shared-types';
+import { captureReferralFromURL } from '../lib/referral';
 import {
   DICT,
   LOCALE_STORAGE_KEY,
@@ -173,7 +175,8 @@ function renderFeatureIcon(key: 'zero' | 'split' | 'shield' | 'devices') {
 export default function HomePage() {
   const client = useMemo(() => new SwiftBirdApiClient(resolveApiBase()), []);
 
-  const [locale, setLocale] = useState<Locale>('zh');
+  const [locale, setLocale] = useState<Locale>('en');
+  const [refCode, setRefCode] = useState<string | null>(null);
   const [detectedOS, setDetectedOS] = useState<PlatformKey>('windows');
   const [deviceInfo, setDeviceInfo] = useState<LocalDeviceInfo>({ os: 'windows', arch: 'unknown' });
   const [menuOpen, setMenuOpen] = useState(false);
@@ -239,6 +242,8 @@ export default function HomePage() {
   useEffect(() => {
     const initial = detectInitialLocale();
     setLocale(initial);
+    const captured = captureReferralFromURL();
+    if (captured) setRefCode(captured);
     const os = detectVisitorPlatform();
     setDetectedOS(os);
     setDeviceInfo({ os, arch: 'unknown' });
@@ -546,6 +551,32 @@ export default function HomePage() {
           </a>
         </div>
       </header>
+
+      {refCode && (
+        <div className="notice-bar" role="status">
+          <div className="wrap notice-inner">
+            <div className="notice-text">
+              <span className="notice-dot" aria-hidden="true" />
+              <span>
+                <strong>
+                  {locale === 'zh' ? '已记录邀请码' : 'Partner invite applied'}: {refCode}
+                </strong>
+                {locale === 'zh'
+                  ? ' · 下载客户端或注册时自动归因'
+                  : ' · Attribution saved for 60 days'}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="notice-close"
+              aria-label={t.noticeClose}
+              onClick={() => setRefCode(null)}
+            >
+              <CloseIcon size={15} />
+            </button>
+          </div>
+        </div>
+      )}
 
       {latestNotice && (
         <div className="notice-bar" role="status">
@@ -1074,10 +1105,11 @@ export default function HomePage() {
             </div>
 
             <div className="footer-links">
-              <a href="#features">{t.nav.features}</a>
-              <a href="#download">{t.nav.download}</a>
-              <a href="#pricing">{t.nav.pricing}</a>
-              <a href="#faq">{t.nav.faq}</a>
+              <Link href="/privacy">{t.footer.privacy}</Link>
+              <Link href="/terms">{t.footer.terms}</Link>
+              <Link href="/refund">{t.footer.refund}</Link>
+              <Link href="/no-logs">{t.footer.noLogs}</Link>
+              <Link href="/affiliates">{t.footer.affiliates}</Link>
               <a
                 href={GITHUB_RELEASES_URL}
                 target="_blank"

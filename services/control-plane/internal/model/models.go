@@ -76,6 +76,7 @@ type Coupon struct {
 	MinOrderCents int64      `gorm:"default:0" json:"min_order_cents"`
 	MaxUses       int        `gorm:"default:1000" json:"max_uses"`
 	UsedCount     int        `gorm:"default:0" json:"used_count"`
+	BoundAgentID  *uint      `gorm:"index" json:"bound_agent_id,omitempty"` // dedicated creator/KOL promo code
 	ExpireAt      *time.Time `json:"expire_at"`
 	Enabled       bool       `gorm:"default:true" json:"enabled"`
 	CreatedAt     time.Time  `json:"created_at"`
@@ -142,6 +143,7 @@ type CommissionLedger struct {
 	Level         int       `gorm:"not null;default:1" json:"level"`
 	RateBps       int       `gorm:"not null" json:"rate_bps"`
 	AmountCents   int64     `gorm:"not null" json:"amount_cents"`
+	Currency      string    `gorm:"size:8;not null;default:USD" json:"currency"`
 	Status        string    `gorm:"size:24;not null;default:frozen" json:"status"` // frozen | available | withdrawn | clawed_back
 	UnfreezeAt    time.Time `gorm:"index" json:"unfreeze_at"`
 	CreatedAt     time.Time `json:"created_at"`

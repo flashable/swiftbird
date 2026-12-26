@@ -32,9 +32,14 @@ func newTestServer(t *testing.T) (*Server, *config.Config, *crypto.Signer) {
 		NodeAgentSharedSecret: "test-agent-secret-0123456789",
 		SeedAdminEmail:        "admin@test.local",
 		SeedAdminPassword:     "Admin@123456",
-		GuestTrialHours:       24,
-		GuestTrialTrafficGB:   5,
-		GuestTrialMaxDevices:  2,
+		GuestTrialHours:             24,
+		GuestTrialTrafficGB:         5,
+		GuestTrialMaxDevices:        2,
+		AffiliateHoldDays:           35,
+		AffiliateEnableL2:           false,
+		AffiliateMinWithdrawalCents: 1000,
+		InviteRewardDays:            15,
+		InviteRewardBoth:            true,
 	}
 	db, err := store.OpenDB(cfg)
 	if err != nil {
@@ -57,7 +62,9 @@ func newTestServer(t *testing.T) (*Server, *config.Config, *crypto.Signer) {
 	}, true)
 	authSvc := service.NewAuthService(db, cfg)
 	billingSvc := service.NewBillingService(db, payReg)
+	billingSvc.SetConfig(cfg)
 	affiliateSvc := service.NewAffiliateService(db)
+	affiliateSvc.SetConfig(cfg)
 	connectSvc := service.NewConnectService(db, state, signer)
 	pollerSvc := service.NewPoolPoller(db)
 	return NewServer(cfg, db, state, signer, authSvc, billingSvc, affiliateSvc, connectSvc, pollerSvc), cfg, signer

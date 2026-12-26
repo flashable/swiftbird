@@ -213,6 +213,9 @@ export interface AgentProfile {
 export interface AgentOverview {
   profile: AgentProfile;
   invite_code: string;
+  currency?: string;
+  min_withdrawal_cents?: number;
+  hold_days?: number;
   total_referrals: number;
   paid_referrals: number;
   conversion_rate_pct: number;
@@ -231,6 +234,7 @@ export interface CommissionLedger {
   level: number;
   rate_bps: number;
   amount_cents: number;
+  currency?: string;
   status: 'frozen' | 'available' | 'withdrawn' | 'clawed_back' | string;
   unfreeze_at: string;
   created_at: string;

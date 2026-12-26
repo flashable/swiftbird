@@ -49,7 +49,9 @@ func main() {
 
 	authSvc := service.NewAuthService(db, cfg)
 	billingSvc := service.NewBillingService(db, payRegistry)
+	billingSvc.SetConfig(cfg)
 	affiliateSvc := service.NewAffiliateService(db)
+	affiliateSvc.SetConfig(cfg)
 	connectSvc := service.NewConnectService(db, stateStore, signer)
 	pollerSvc := service.NewPoolPoller(db)
 

@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/swiftbird/ai-vpn-system/services/control-plane/internal/config"
 	"github.com/swiftbird/ai-vpn-system/services/control-plane/internal/model"
 	"github.com/swiftbird/ai-vpn-system/services/control-plane/internal/payment"
 )
@@ -20,6 +21,7 @@ import (
 type BillingService struct {
 	db       *gorm.DB
 	registry *payment.Registry
+	cfg      *config.Config
 }
 
 func NewBillingService(db *gorm.DB, registry *payment.Registry) *BillingService {
@@ -30,6 +32,35 @@ func NewBillingService(db *gorm.DB, registry *payment.Registry) *BillingService 
 		db:       db,
 		registry: registry,
 	}
+}
+
+func (s *BillingService) SetConfig(cfg *config.Config) {
+	s.cfg = cfg
+}
+
+func (s *BillingService) affiliateHoldDays() int {
+	if s.cfg != nil && s.cfg.AffiliateHoldDays > 0 {
+		return s.cfg.AffiliateHoldDays
+	}
+	return 35
+}
+
+func (s *BillingService) affiliateEnableL2() bool {
+	return s.cfg != nil && s.cfg.AffiliateEnableL2
+}
+
+func (s *BillingService) inviteRewardDays() int {
+	if s.cfg != nil && s.cfg.InviteRewardDays > 0 {
+		return s.cfg.InviteRewardDays
+	}
+	return 15
+}
+
+func (s *BillingService) inviteRewardBoth() bool {
+	if s.cfg != nil {
+		return s.cfg.InviteRewardBoth
+	}
+	return true
 }
 
 func (s *BillingService) PaymentChannels() []string {
@@ -120,9 +151,22 @@ func (s *BillingService) ValidateCoupon(code string, planPriceCents int64) (*mod
 	return &c, discount, nil
 }
 
-func (s *BillingService) CheckCouponReferrerConflict(userID uint) error {
+func (s *BillingService) CheckCouponReferrerConflict(userID uint, couponCode string) error {
 	if userID == 0 {
 		return nil
+	}
+	code := strings.ToUpper(strings.TrimSpace(couponCode))
+	if code != "" {
+		var coupon model.Coupon
+		if err := s.db.Select("id", "bound_agent_id").Where("code = ? AND enabled = ?", code, true).First(&coupon).Error; err == nil {
+			if coupon.BoundAgentID != nil && *coupon.BoundAgentID > 0 {
+				if *coupon.BoundAgentID == userID {
+					return errors.New("creator promo codes cannot be redeemed by the owner account")
+				}
+				// Dedicated creator/KOL promo codes are allowed to combine discount + attribution.
+				return nil
+			}
+		}
 	}
 	var user model.User
 	if err := s.db.Select("id", "referrer_id").First(&user, userID).Error; err != nil {
@@ -197,14 +241,20 @@ func (s *BillingService) CreateOrderWithOptions(userID, planID uint, channel, pa
 	var discount int64
 	couponCode = strings.ToUpper(strings.TrimSpace(couponCode))
 	if couponCode != "" {
-		if err := s.CheckCouponReferrerConflict(userID); err != nil {
+		if err := s.CheckCouponReferrerConflict(userID, couponCode); err != nil {
 			return nil, nil, err
 		}
-		_, d, err := s.ValidateCoupon(couponCode, plan.PriceCents)
+		coupon, d, err := s.ValidateCoupon(couponCode, plan.PriceCents)
 		if err != nil {
 			return nil, nil, err
 		}
 		discount = d
+		// Attribute unreferred buyers to the creator bound to the promo code (never self-refer).
+		if coupon != nil && coupon.BoundAgentID != nil && *coupon.BoundAgentID > 0 && *coupon.BoundAgentID != userID {
+			_ = s.db.Model(&model.User{}).
+				Where("id = ? AND referrer_id IS NULL", userID).
+				Update("referrer_id", *coupon.BoundAgentID).Error
+		}
 	}
 
 	finalAmount := plan.PriceCents - discount
@@ -442,10 +492,35 @@ func (s *BillingService) RefundOrder(orderNo, reason string) error {
 		if err := tx.Save(&order).Error; err != nil {
 			return err
 		}
+		// Claw back both frozen and not-yet-withdrawn available commissions.
 		if err := tx.Model(&model.CommissionLedger{}).
-			Where("order_id = ? AND status = ?", order.ID, "frozen").
+			Where("order_id = ? AND status IN ?", order.ID, []string{"frozen", "available"}).
 			Update("status", "clawed_back").Error; err != nil {
 			return err
+		}
+		// For commissions already withdrawn prior to a late refund/chargeback,
+		// record a negative adjustment row against future available payouts.
+		var paidOut []model.CommissionLedger
+		if err := tx.Where("order_id = ? AND status = ? AND amount_cents > 0", order.ID, "withdrawn").
+			Find(&paidOut).Error; err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		for _, l := range paidOut {
+			adj := model.CommissionLedger{
+				BeneficiaryID: l.BeneficiaryID,
+				SourceUserID:  l.SourceUserID,
+				OrderID:       l.OrderID,
+				Level:         l.Level,
+				RateBps:       l.RateBps,
+				AmountCents:   -l.AmountCents,
+				Currency:      l.Currency,
+				Status:        "available",
+				UnfreezeAt:    now,
+			}
+			if err := tx.Create(&adj).Error; err != nil {
+				return err
+			}
 		}
 		_ = tx.Create(&model.PaymentTransaction{
 			OrderNo:      order.OrderNo,
@@ -595,6 +670,21 @@ func applyPlanToSubscriptionTx(tx *gorm.DB, userID uint, plan *model.Plan) (*mod
 	return &sub, nil
 }
 
+func (s *BillingService) sharesNonLoopbackIPTx(tx *gorm.DB, userA, userB uint) bool {
+	var ipsA []string
+	tx.Model(&model.UserDevice{}).
+		Where("user_id = ? AND last_ip <> '' AND last_ip <> '127.0.0.1' AND last_ip <> '::1'", userA).
+		Distinct("last_ip").Pluck("last_ip", &ipsA)
+	if len(ipsA) == 0 {
+		return false
+	}
+	var shared int64
+	tx.Model(&model.UserDevice{}).
+		Where("user_id = ? AND last_ip IN ?", userB, ipsA).
+		Count(&shared)
+	return shared > 0
+}
+
 func (s *BillingService) recordCommissionsAndInviteBonusTx(tx *gorm.DB, order *model.Order) error {
 	if order.AmountCents <= 0 {
 		return nil
@@ -603,29 +693,46 @@ func (s *BillingService) recordCommissionsAndInviteBonusTx(tx *gorm.DB, order *m
 	if err := tx.First(&buyer, order.UserID).Error; err != nil || buyer.ReferrerID == nil {
 		return nil
 	}
-	unfreezeAt := time.Now().UTC().Add(7 * 24 * time.Hour)
+	// Anti-self-referral guard: block identical account or shared non-loopback device IP.
+	if *buyer.ReferrerID == buyer.ID || s.sharesNonLoopbackIPTx(tx, buyer.ID, *buyer.ReferrerID) {
+		return nil
+	}
 
-	// One-time invite bonus (+3 days) to direct referrer on invitee's first paid order
+	holdDays := s.affiliateHoldDays()
+	rewardDays := s.inviteRewardDays()
+	unfreezeAt := time.Now().UTC().Add(time.Duration(holdDays) * 24 * time.Hour)
+	currency := strings.ToUpper(strings.TrimSpace(order.Currency))
+	if currency == "" {
+		currency = "USD"
+	}
+
+	// One-time give-get invite bonus on invitee's first paid order.
 	var existingReward int64
 	tx.Model(&model.InviteRewardLog{}).Where("invitee_id = ?", buyer.ID).Count(&existingReward)
-	if existingReward == 0 {
+	if existingReward == 0 && rewardDays > 0 {
 		_ = tx.Create(&model.InviteRewardLog{
 			InviterID:  *buyer.ReferrerID,
 			InviteeID:  buyer.ID,
-			RewardDays: 3,
+			RewardDays: rewardDays,
 			OrderID:    order.ID,
 		}).Error
-		var inviterSub model.Subscription
-		if err := tx.Where("user_id = ?", *buyer.ReferrerID).First(&inviterSub).Error; err == nil {
-			base := time.Now().UTC()
-			if inviterSub.ExpireAt.After(base) {
-				base = inviterSub.ExpireAt
+		extendSub := func(uid uint, days int) {
+			var sub model.Subscription
+			if err := tx.Where("user_id = ?", uid).First(&sub).Error; err == nil {
+				base := time.Now().UTC()
+				if sub.ExpireAt.After(base) {
+					base = sub.ExpireAt
+				}
+				sub.ExpireAt = base.Add(time.Duration(days) * 24 * time.Hour)
+				if sub.Status == "expired" {
+					sub.Status = "active"
+				}
+				_ = tx.Save(&sub).Error
 			}
-			inviterSub.ExpireAt = base.Add(3 * 24 * time.Hour)
-			if inviterSub.Status == "expired" {
-				inviterSub.Status = "active"
-			}
-			_ = tx.Save(&inviterSub).Error
+		}
+		extendSub(*buyer.ReferrerID, rewardDays)
+		if s.inviteRewardBoth() {
+			extendSub(buyer.ID, rewardDays)
 		}
 	}
 
@@ -645,11 +752,13 @@ func (s *BillingService) recordCommissionsAndInviteBonusTx(tx *gorm.DB, order *m
 				Level:         1,
 				RateBps:       rateBps,
 				AmountCents:   amt,
+				Currency:      currency,
 				Status:        "frozen",
 				UnfreezeAt:    unfreezeAt,
 			}).Error
 		}
-		if ref1.ReferrerID != nil {
+		// Single-tier (L1) only by default for overseas compliance; enable L2 explicitly via env if needed.
+		if s.affiliateEnableL2() && ref1.ReferrerID != nil && *ref1.ReferrerID != buyer.ID {
 			amt2 := order.AmountCents * 500 / 10000
 			if amt2 > 0 {
 				_ = tx.Create(&model.CommissionLedger{
@@ -659,6 +768,7 @@ func (s *BillingService) recordCommissionsAndInviteBonusTx(tx *gorm.DB, order *m
 					Level:         2,
 					RateBps:       500,
 					AmountCents:   amt2,
+					Currency:      currency,
 					Status:        "frozen",
 					UnfreezeAt:    unfreezeAt,
 				}).Error

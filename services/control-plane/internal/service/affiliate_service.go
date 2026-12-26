@@ -8,12 +8,16 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/swiftbird/ai-vpn-system/services/control-plane/internal/config"
 	"github.com/swiftbird/ai-vpn-system/services/control-plane/internal/model"
 )
 
 type AgentOverview struct {
 	Profile            model.AgentProfile `json:"profile"`
 	InviteCode         string             `json:"invite_code"`
+	Currency           string             `json:"currency"`
+	MinWithdrawalCents int64              `json:"min_withdrawal_cents"`
+	HoldDays           int                `json:"hold_days"`
 	TotalReferrals     int64              `json:"total_referrals"`
 	PaidReferrals      int64              `json:"paid_referrals"`
 	ConversionRatePct  float64            `json:"conversion_rate_pct"`
@@ -25,11 +29,30 @@ type AgentOverview struct {
 }
 
 type AffiliateService struct {
-	db *gorm.DB
+	db  *gorm.DB
+	cfg *config.Config
 }
 
 func NewAffiliateService(db *gorm.DB) *AffiliateService {
 	return &AffiliateService{db: db}
+}
+
+func (s *AffiliateService) SetConfig(cfg *config.Config) {
+	s.cfg = cfg
+}
+
+func (s *AffiliateService) minWithdrawalCents() int64 {
+	if s.cfg != nil && s.cfg.AffiliateMinWithdrawalCents > 0 {
+		return s.cfg.AffiliateMinWithdrawalCents
+	}
+	return 5000
+}
+
+func (s *AffiliateService) holdDays() int {
+	if s.cfg != nil && s.cfg.AffiliateHoldDays > 0 {
+		return s.cfg.AffiliateHoldDays
+	}
+	return 35
 }
 
 func (s *AffiliateService) EnsureAgentProfile(userID uint, channelCode string, rateBps int) (*model.AgentProfile, error) {
@@ -86,11 +109,19 @@ func (s *AffiliateService) GetAgentOverview(userID uint) (*AgentOverview, error)
 		Where("beneficiary_id = ? AND level = 1 AND status <> ?", userID, "clawed_back").
 		Distinct("source_user_id").Count(&paidRefs)
 
-	var frozen, available, withdrawn, clawed int64
+	var frozen, available, withdrawn, clawed, clawbackOffsets int64
 	s.db.Model(&model.CommissionLedger{}).Where("beneficiary_id = ? AND status = ?", userID, "frozen").Select("COALESCE(SUM(amount_cents),0)").Scan(&frozen)
 	s.db.Model(&model.CommissionLedger{}).Where("beneficiary_id = ? AND status = ?", userID, "available").Select("COALESCE(SUM(amount_cents),0)").Scan(&available)
 	s.db.Model(&model.CommissionLedger{}).Where("beneficiary_id = ? AND status = ?", userID, "withdrawn").Select("COALESCE(SUM(amount_cents),0)").Scan(&withdrawn)
 	s.db.Model(&model.CommissionLedger{}).Where("beneficiary_id = ? AND status = ?", userID, "clawed_back").Select("COALESCE(SUM(amount_cents),0)").Scan(&clawed)
+	s.db.Model(&model.CommissionLedger{}).Where("beneficiary_id = ? AND status = ? AND amount_cents < 0", userID, "available").Select("COALESCE(SUM(-amount_cents),0)").Scan(&clawbackOffsets)
+	clawed += clawbackOffsets
+
+	currency := "USD"
+	var latestLedger model.CommissionLedger
+	if err := s.db.Where("beneficiary_id = ? AND currency <> ''", userID).Order("id desc").First(&latestLedger).Error; err == nil {
+		currency = strings.ToUpper(latestLedger.Currency)
+	}
 
 	var pendingW int64
 	s.db.Model(&model.WithdrawalRequest{}).Where("agent_user_id = ? AND status IN ?", userID, []string{"pending", "approved"}).Select("COALESCE(SUM(amount_cents),0)").Scan(&pendingW)
@@ -103,6 +134,9 @@ func (s *AffiliateService) GetAgentOverview(userID uint) (*AgentOverview, error)
 	return &AgentOverview{
 		Profile:            ap,
 		InviteCode:         user.InviteCode,
+		Currency:           currency,
+		MinWithdrawalCents: s.minWithdrawalCents(),
+		HoldDays:           s.holdDays(),
 		TotalReferrals:     totalRefs,
 		PaidReferrals:      paidRefs,
 		ConversionRatePct:  conv,
@@ -125,15 +159,16 @@ func (s *AffiliateService) SettleMatureCommissions(forceAll bool) (int64, error)
 }
 
 func (s *AffiliateService) RequestWithdrawal(agentUserID uint, amountCents int64, method, account string) (*model.WithdrawalRequest, error) {
-	if amountCents < 1000 {
-		return nil, errors.New("最低提现金额为 ¥10.00 (1000 cents)")
+	minCents := s.minWithdrawalCents()
+	if amountCents < minCents {
+		return nil, errors.New("amount below minimum withdrawal threshold")
 	}
 	account = strings.TrimSpace(account)
 	if account == "" {
-		return nil, errors.New("收款账号不能为空")
+		return nil, errors.New("payout account is required")
 	}
 	if method == "" {
-		method = "alipay"
+		method = "paypal"
 	}
 
 	var wr model.WithdrawalRequest
@@ -189,9 +224,9 @@ func (s *AffiliateService) ReviewWithdrawal(id uint, decision, note string) (*mo
 		}
 
 		if decision == "paid" {
-			// Consume available ledgers FIFO up to withdrawal amount
+			// Consume positive available ledgers FIFO up to withdrawal amount (negative clawback offsets stay in place to keep net balance exact)
 			var ledgers []model.CommissionLedger
-			if err := tx.Where("beneficiary_id = ? AND status = ?", wr.AgentUserID, "available").
+			if err := tx.Where("beneficiary_id = ? AND status = ? AND amount_cents > 0", wr.AgentUserID, "available").
 				Order("id asc").Find(&ledgers).Error; err != nil {
 				return err
 			}
@@ -221,6 +256,7 @@ func (s *AffiliateService) ReviewWithdrawal(id uint, decision, note string) (*mo
 						Level:         ledgers[i].Level,
 						RateBps:       ledgers[i].RateBps,
 						AmountCents:   residual,
+						Currency:      ledgers[i].Currency,
 						Status:        "available",
 						UnfreezeAt:    ledgers[i].UnfreezeAt,
 					}
