@@ -25,9 +25,9 @@ class MainFlutterWindow: NSWindow {
       switch call.method {
       case "getAppInfo":
         let info = Bundle.main.infoDictionary
-        let name = (info?["CFBundleShortVersionString"] as? String) ?? "1.0.3"
-        let rawCode = (info?["CFBundleVersion"] as? String) ?? "103"
-        let code = Int(rawCode) ?? 103
+        let name = (info?["CFBundleShortVersionString"] as? String) ?? "1.0.4"
+        let rawCode = (info?["CFBundleVersion"] as? String) ?? "104"
+        let code = Int(rawCode) ?? 104
         result([
           "version_name": name,
           "version_code": code,
