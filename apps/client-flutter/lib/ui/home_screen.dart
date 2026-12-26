@@ -66,6 +66,7 @@ class _HomeScreenState extends State<HomeScreen>
   final Set<String> _probingNodeUids = {};
   bool _nodeRefreshInProgress = false;
   DateTime? _lastNodesRefreshAt;
+  int? _activeTunnelRttMs;
 
   bool _initializing = true;
   bool _emailCodeEnabled = false;
@@ -465,6 +466,7 @@ class _HomeScreenState extends State<HomeScreen>
           _nodeLatencyMs.clear();
           _probingNodeUids.clear();
           _lastNodesRefreshAt = null;
+          _activeTunnelRttMs = null;
         });
         _liveStatsTick.value++;
         _showSnack(msg.isNotEmpty ? msg : '该账号已在其他设备登录，当前设备已下线');
@@ -497,6 +499,7 @@ class _HomeScreenState extends State<HomeScreen>
         _lastTunRxBytes = 0;
         _lastTunTxBytes = 0;
         _vpnSpeedSupported = false;
+        _activeTunnelRttMs = null;
       });
       _liveStatsTick.value++;
     }
@@ -604,15 +607,14 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
-  Future<int?> _tcpProbeNodeMs(PublicNode node) async {
-    if (node.probeHost.trim().isEmpty || node.probePort <= 0) return null;
+  Future<int?> _tcpProbeOnceMs(String host, int port) async {
     final sw = Stopwatch()..start();
     Socket? socket;
     try {
       socket = await Socket.connect(
-        node.probeHost.trim(),
-        node.probePort,
-        timeout: const Duration(milliseconds: 1500),
+        host,
+        port,
+        timeout: const Duration(milliseconds: 1200),
       );
       sw.stop();
       return sw.elapsedMilliseconds;
@@ -621,6 +623,29 @@ class _HomeScreenState extends State<HomeScreen>
     } finally {
       socket?.destroy();
     }
+  }
+
+  // Run 2 fast TCP probes (plus a 3rd on high jitter or failure) and return the median RTT.
+  Future<int?> _tcpProbeNodeMs(PublicNode node) async {
+    final host = node.probeHost.trim();
+    if (host.isEmpty || node.probePort <= 0) return null;
+    final samples = <int>[];
+    final s1 = await _tcpProbeOnceMs(host, node.probePort);
+    if (s1 != null) samples.add(s1);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    final s2 = await _tcpProbeOnceMs(host, node.probePort);
+    if (s2 != null) samples.add(s2);
+
+    final needThird =
+        samples.length < 2 || (samples[0] - samples[1]).abs() > 60;
+    if (needThird) {
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      final s3 = await _tcpProbeOnceMs(host, node.probePort);
+      if (s3 != null) samples.add(s3);
+    }
+    if (samples.isEmpty) return null;
+    samples.sort();
+    return samples[samples.length ~/ 2];
   }
 
   Future<PublicNode?> _pickBestFallbackNode(String currentUid) async {
@@ -1393,6 +1418,17 @@ class _HomeScreenState extends State<HomeScreen>
       _liveStatsTick.value++;
     }
 
+    Future<void>? tunnelProbe;
+    if (_tunnelState == TunnelState.connected && _connectedNode != null) {
+      tunnelProbe = _probeActiveTunnel().then((res) {
+        if (!mounted) return;
+        _activeTunnelRttMs = res.ok ? res.latencyMs : null;
+        _liveStatsTick.value++;
+      });
+    } else {
+      _activeTunnelRttMs = null;
+    }
+
     const concurrency = 6;
     for (var i = 0; i < snapshot.length; i += concurrency) {
       final batch = snapshot.sublist(i, min(i + concurrency, snapshot.length));
@@ -1403,6 +1439,9 @@ class _HomeScreenState extends State<HomeScreen>
         _probingNodeUids.remove(n.nodeUid);
         _liveStatsTick.value++;
       }));
+    }
+    if (tunnelProbe != null) {
+      await tunnelProbe;
     }
     _lastNodesRefreshAt = DateTime.now();
     if (mounted) {
@@ -1766,29 +1805,43 @@ class _HomeScreenState extends State<HomeScreen>
                                                     ),
                                                   ],
                                                 ),
-                                                if (isActiveConn && (_vpnSpeedSupported || !_isDesktop)) ...[
+                                                if (isActiveConn && (_vpnSpeedSupported || !_isDesktop || _activeTunnelRttMs != null)) ...[
                                                   const SizedBox(height: 3),
                                                   Row(
                                                     children: [
-                                                      Text(
-                                                        '↓ ${_formatSpeed(_downBytesPerSec)}',
-                                                        style: const TextStyle(
-                                                          fontSize: 11,
-                                                          fontWeight: FontWeight.w600,
-                                                          color: Color(0xFF10B981),
-                                                          fontFeatures: [FontFeature.tabularFigures()],
+                                                      if (_vpnSpeedSupported || !_isDesktop) ...[
+                                                        Text(
+                                                          '↓ ${_formatSpeed(_downBytesPerSec)}',
+                                                          style: const TextStyle(
+                                                            fontSize: 11,
+                                                            fontWeight: FontWeight.w600,
+                                                            color: Color(0xFF10B981),
+                                                            fontFeatures: [FontFeature.tabularFigures()],
+                                                          ),
                                                         ),
-                                                      ),
-                                                      const SizedBox(width: 8),
-                                                      Text(
-                                                        '↑ ${_formatSpeed(_upBytesPerSec)}',
-                                                        style: TextStyle(
-                                                          fontSize: 11,
-                                                          fontWeight: FontWeight.w600,
-                                                          color: widget.isDark ? const Color(0xFF00D1FF) : const Color(0xFF0284C7),
-                                                          fontFeatures: const [FontFeature.tabularFigures()],
+                                                        const SizedBox(width: 8),
+                                                        Text(
+                                                          '↑ ${_formatSpeed(_upBytesPerSec)}',
+                                                          style: TextStyle(
+                                                            fontSize: 11,
+                                                            fontWeight: FontWeight.w600,
+                                                            color: widget.isDark ? const Color(0xFF00D1FF) : const Color(0xFF0284C7),
+                                                            fontFeatures: const [FontFeature.tabularFigures()],
+                                                          ),
                                                         ),
-                                                      ),
+                                                      ],
+                                                      if (_activeTunnelRttMs != null) ...[
+                                                        if (_vpnSpeedSupported || !_isDesktop) const SizedBox(width: 8),
+                                                        Text(
+                                                          '实测 $_activeTunnelRttMs ms',
+                                                          style: TextStyle(
+                                                            fontSize: 11,
+                                                            fontWeight: FontWeight.w600,
+                                                            color: _latencyColor(_activeTunnelRttMs!),
+                                                            fontFeatures: const [FontFeature.tabularFigures()],
+                                                          ),
+                                                        ),
+                                                      ],
                                                     ],
                                                   ),
                                                 ],
