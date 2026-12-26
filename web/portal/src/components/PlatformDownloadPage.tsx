@@ -4,8 +4,11 @@ import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { SwiftBirdApiClient } from '@swiftbird/api-sdk';
 import type { AppRelease } from '@swiftbird/shared-types';
-import { formatFileSize } from '../lib/i18n';
+import { formatFileSize, type Locale } from '../lib/i18n';
 import { captureReferralFromURL } from '../lib/referral';
+import { usePortalLocale } from '../lib/useLocale';
+import { SiteHeader } from './SiteHeader';
+import { SiteFooter } from './SiteFooter';
 import { CheckIcon, CopyIcon, DownloadIcon, PlatformIcon } from './Icons';
 
 function resolveApiBase(): string {
@@ -21,30 +24,41 @@ function resolveApiBase(): string {
   return '';
 }
 
-interface PlatformDownloadPageProps {
-  platform: 'windows' | 'macos' | 'android' | 'ios';
+export interface PlatformDownloadCopy {
   title: string;
   subtitle: string;
   requirements: string;
   ctaFallbackLabel: string;
-  verifyCommand?: string;
   steps: string[];
   notes: string[];
 }
 
+interface PlatformDownloadPageProps {
+  platform: 'windows' | 'macos' | 'android' | 'ios';
+  verifyCommand?: string;
+  copy: Record<Locale, PlatformDownloadCopy>;
+}
+
 export function PlatformDownloadPage({
   platform,
-  title,
-  subtitle,
-  requirements,
-  ctaFallbackLabel,
   verifyCommand,
-  steps,
-  notes,
+  copy,
 }: PlatformDownloadPageProps) {
+  const titles = useMemo(
+    () => ({
+      zh: `${copy.zh.title} — 飞羽加速 SwiftBird`,
+      en: `${copy.en.title} — SwiftBird`,
+    }),
+    [copy.en.title, copy.zh.title],
+  );
+  const { locale, setLocale } = usePortalLocale(titles);
+  const t = copy[locale];
+  const zh = locale === 'zh';
+
   const client = useMemo(() => new SwiftBirdApiClient(resolveApiBase()), []);
   const [release, setRelease] = useState<AppRelease | null>(null);
   const [copied, setCopied] = useState(false);
+  const [copiedCmd, setCopiedCmd] = useState(false);
 
   useEffect(() => {
     captureReferralFromURL();
@@ -63,47 +77,39 @@ export function PlatformDownloadPage({
 
   return (
     <>
-      <header className="site-nav scrolled">
-        <div className="wrap nav-inner">
-          <Link href="/" className="brand" aria-label="SwiftBird Home">
-            <img src="/logo.svg" alt="" width={34} height={34} className="brand-logo" />
-            <span className="brand-text">
-              <span className="brand-title">SwiftBird</span>
-              <span className="brand-sub">Smart VPN</span>
-            </span>
-          </Link>
-          <nav className="nav-links" aria-label="Downloads">
-            <Link href="/download/windows" className={platform === 'windows' ? 'active' : ''}>Windows</Link>
-            <Link href="/download/macos" className={platform === 'macos' ? 'active' : ''}>macOS</Link>
-            <Link href="/download/android" className={platform === 'android' ? 'active' : ''}>Android</Link>
-            <Link href="/download/ios" className={platform === 'ios' ? 'active' : ''}>iOS</Link>
-          </nav>
-          <div className="nav-actions">
-            <Link href="/checkout" className="btn btn-primary btn-sm">
-              View Plans
-            </Link>
-          </div>
-        </div>
-      </header>
+      <SiteHeader
+        locale={locale}
+        onLocaleChange={setLocale}
+        navItems={[
+          { href: '/download/windows', label: 'Windows', active: platform === 'windows' },
+          { href: '/download/macos', label: 'macOS', active: platform === 'macos' },
+          { href: '/download/android', label: 'Android', active: platform === 'android' },
+          { href: '/download/ios', label: 'iOS', active: platform === 'ios' },
+        ]}
+        ctaHref="/checkout"
+        ctaLabel={zh ? '查看套餐' : 'View Plans'}
+      />
 
-      <main className="section">
-        <div className="wrap" style={{ maxWidth: 820 }}>
-          <div className="card" style={{ padding: '32px 28px', marginBottom: 20 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 16 }}>
-              <span className="platform-icon-box" style={{ width: 46, height: 46 }}>
-                <PlatformIcon platform={platform} size={24} />
+      <main className="subpage-main">
+        <div className="wrap subpage-narrow">
+          <div className="card subpage-card" style={{ marginBottom: 20 }}>
+            <div className="dl-subpage-hero">
+              <span className="platform-icon-box dl-subpage-icon">
+                <PlatformIcon platform={platform} size={26} />
               </span>
               <div>
-                <h1 style={{ margin: 0, fontSize: 'clamp(24px, 3.6vw, 34px)' }}>{title}</h1>
-                <div style={{ fontSize: 13, color: 'var(--muted)', marginTop: 4 }}>{requirements}</div>
+                <h1 className="subpage-title" style={{ fontSize: 'clamp(24px, 3.6vw, 34px)', marginBottom: 4 }}>
+                  {t.title}
+                </h1>
+                <div style={{ fontSize: 13, color: 'var(--muted)' }}>{t.requirements}</div>
               </div>
             </div>
 
             <p style={{ color: 'var(--muted)', fontSize: 15, lineHeight: 1.65, margin: '0 0 22px' }}>
-              {subtitle}
+              {t.subtitle}
             </p>
 
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center' }}>
+            <div className="dl-subpage-actions">
               <a
                 href={release?.download_url || '/#download'}
                 download={isDirectBinary ? release?.file_name || true : undefined}
@@ -111,15 +117,15 @@ export function PlatformDownloadPage({
               >
                 <DownloadIcon size={16} />
                 <span>
-                  {release?.version ? `${ctaFallbackLabel} v${release.version}` : ctaFallbackLabel}
+                  {release?.version ? `${t.ctaFallbackLabel} v${release.version}` : t.ctaFallbackLabel}
                 </span>
               </a>
               <Link href="/checkout" className="btn">
-                30-Day Money-Back Plans
+                {zh ? '30 天退款保障方案' : '30-Day Money-Back Plans'}
               </Link>
               {release && (
                 <span className="mono" style={{ fontSize: 12, color: 'var(--subtle)' }}>
-                  {formatFileSize(release.file_size_bytes, 'en')}
+                  {formatFileSize(release.file_size_bytes, locale)}
                 </span>
               )}
             </div>
@@ -136,61 +142,60 @@ export function PlatformDownloadPage({
                   }}
                 >
                   {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-                  <span>{copied ? 'Copied SHA256' : `SHA256: ${release.sha256}`}</span>
+                  <span>
+                    {copied
+                      ? zh ? '已复制 SHA256' : 'Copied SHA256'
+                      : `SHA256: ${release.sha256}`}
+                  </span>
                 </button>
               </div>
             )}
           </div>
 
-          <div className="card" style={{ padding: '26px 28px', display: 'flex', flexDirection: 'column', gap: 18 }}>
-            <div>
-              <h2 style={{ margin: '0 0 10px', fontSize: 18 }}>Quick Install</h2>
-              <ol style={{ margin: 0, paddingLeft: 20, color: 'var(--muted)', lineHeight: 1.8 }}>
-                {steps.map((s) => (
+          <div className="card legal-article">
+            <section>
+              <h2>{zh ? '快速安装步骤' : 'Quick Install'}</h2>
+              <ol>
+                {t.steps.map((s) => (
                   <li key={s}>{s}</li>
                 ))}
               </ol>
-            </div>
+            </section>
 
             {verifyCommand && (
-              <div>
-                <h2 style={{ margin: '0 0 8px', fontSize: 16 }}>Verify File Integrity (SHA256)</h2>
+              <section>
+                <h2>{zh ? '校验安装包完整性 (SHA256)' : 'Verify File Integrity (SHA256)'}</h2>
                 <div className="cmd-box">
                   <code>{verifyCommand}</code>
+                  <button
+                    type="button"
+                    className={`cmd-copy ${copiedCmd ? 'copied' : ''}`}
+                    onClick={() => {
+                      void navigator.clipboard.writeText(verifyCommand);
+                      setCopiedCmd(true);
+                      setTimeout(() => setCopiedCmd(false), 2000);
+                    }}
+                  >
+                    {copiedCmd ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+                    <span>{copiedCmd ? (zh ? '已复制' : 'Copied') : (zh ? '复制' : 'Copy')}</span>
+                  </button>
                 </div>
-              </div>
+              </section>
             )}
 
-            <div>
-              <h2 style={{ margin: '0 0 8px', fontSize: 16 }}>Included with Every Build</h2>
-              <ul style={{ margin: 0, paddingLeft: 20, color: 'var(--muted)', lineHeight: 1.8 }}>
-                {notes.map((n) => (
+            <section>
+              <h2>{zh ? '全版本内置特性' : 'Included with Every Build'}</h2>
+              <ul>
+                {t.notes.map((n) => (
                   <li key={n}>{n}</li>
                 ))}
               </ul>
-            </div>
+            </section>
           </div>
         </div>
       </main>
 
-      <footer className="site-footer">
-        <div className="wrap">
-          <div className="footer-top">
-            <div className="footer-brand">
-              <strong>SwiftBird</strong>
-              <span>Cross-Platform Smart VPN</span>
-            </div>
-            <div className="footer-links">
-              <Link href="/">Home</Link>
-              <Link href="/privacy">Privacy Policy</Link>
-              <Link href="/terms">Terms of Service</Link>
-              <Link href="/refund">Refund Policy</Link>
-              <Link href="/no-logs">No-Logs</Link>
-              <Link href="/affiliates">Affiliates</Link>
-            </div>
-          </div>
-        </div>
-      </footer>
+      <SiteFooter locale={locale} />
     </>
   );
 }

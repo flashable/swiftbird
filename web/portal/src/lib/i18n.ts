@@ -260,19 +260,19 @@ export const DICT: Record<Locale, PortalDictionary> = {
     },
     pricing: {
       title: '方案规格',
-      subtitle: '开通与设备管理都在客户端里完成。',
-      ctaTop: '下载客户端',
+      subtitle: '可先在客户端免费体验 3 GB，或在下方直接订阅开通。',
+      ctaTop: '前往收银台',
       popularBadge: '推荐',
       saveBadge: (pct) => `省 ${pct}%`,
       perDays: (days, daily) => `/ ${days} 天（约 ${daily}/天）`,
       devices: (n) => `${n} 台设备同时在线`,
       traffic: (gb) => `每月 ${gb} GB 流量`,
       platformsLine: 'Windows / macOS / Android / iOS / 鸿蒙通用',
-      cardCta: '下载客户端',
+      cardCta: '选择方案',
       emptyDesc: '暂无公开方案，请在客户端查看。',
       errorDesc: '暂时拉不到方案列表，请稍后重试。',
       retry: '重试',
-      footnote: '本页只提供下载与规格展示，不在网页收款。',
+      footnote: '首次直购享受 30 天退款保障，付款由受监管第三方支付机构安全处理。',
     },
     faq: {
       title: '常见问题',
@@ -538,12 +538,24 @@ export function formatMoney(cents: number, currency: string | undefined, locale:
 const HAS_CJK = /[\u4e00-\u9fff]/;
 
 export function localizePlan(plan: Plan, locale: Locale): { name: string; description: string } {
-  if (locale === 'zh') {
-    return { name: plan.name, description: plan.description };
-  }
   const code = (plan.code || '').toLowerCase();
   let name = plan.name;
   let description = plan.description;
+
+  if (locale === 'zh') {
+    if (!HAS_CJK.test(name)) {
+      if (code.includes('month') || plan.duration_days <= 35) name = '月卡';
+      else if (code.includes('quarter') || plan.duration_days <= 100) name = '季卡';
+      else if (code.includes('half') || plan.duration_days <= 190) name = '半年卡';
+      else if (code.includes('year') || code.includes('annual') || plan.duration_days >= 350) name = '年卡';
+      else name = `${plan.duration_days} 天方案`;
+    }
+    if (!HAS_CJK.test(description)) {
+      const gb = Math.round(plan.monthly_traffic_bytes / 1024 / 1024 / 1024);
+      description = `${plan.duration_days} 天有效，每月 ${gb} GB，支持 ${plan.max_devices} 台设备同时在线`;
+    }
+    return { name, description };
+  }
 
   if (HAS_CJK.test(name)) {
     if (code.includes('month') || plan.duration_days <= 35) name = 'Monthly';
@@ -565,6 +577,7 @@ export function localizeReleaseChangelog(rel: AppRelease | undefined, locale: Lo
   const fallback = DICT[locale].download.defaultChangelog;
   if (!rel?.changelog) return fallback;
   if (locale === 'en' && HAS_CJK.test(rel.changelog)) return fallback;
+  if (locale === 'zh' && !HAS_CJK.test(rel.changelog)) return fallback;
   return rel.changelog;
 }
 

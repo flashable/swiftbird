@@ -411,19 +411,67 @@ func (s *BillingService) ProcessWebhook(channel string, headers map[string]strin
 		var o model.Order
 		_ = s.db.Where("order_no = ?", res.OrderNo).First(&o).Error
 		return &o, res.EventType, nil
+	case "subscription_status":
+		if err := s.syncStripeSubscriptionStatus(res); err != nil {
+			return nil, res.EventType, err
+		}
+		return nil, res.EventType, nil
 	case "renew":
 		order, _, err := s.RenewOrder(res.OrderNo, provider.Channel(), res.ExternalTxID, res.AmountCents, res.RawPayload)
-		if err == nil && res.CustomerID != "" && provider.Channel() == "stripe" && order != nil && order.UserID > 0 {
-			_ = s.db.Model(&model.User{}).Where("id = ?", order.UserID).Update("stripe_customer_id", res.CustomerID).Error
+		if err == nil && provider.Channel() == "stripe" && order != nil && order.UserID > 0 {
+			s.persistStripeLinks(order.UserID, res.CustomerID, res.SubscriptionID, true)
 		}
 		return order, res.EventType, err
 	default:
 		order, _, err := s.CompleteOrder(res.OrderNo, provider.Channel(), res.ExternalTxID, res.RawPayload)
-		if err == nil && res.CustomerID != "" && provider.Channel() == "stripe" && order != nil && order.UserID > 0 {
-			_ = s.db.Model(&model.User{}).Where("id = ?", order.UserID).Update("stripe_customer_id", res.CustomerID).Error
+		if err == nil && provider.Channel() == "stripe" && order != nil && order.UserID > 0 {
+			s.persistStripeLinks(order.UserID, res.CustomerID, res.SubscriptionID, res.SubscriptionID != "")
 		}
 		return order, res.EventType, err
 	}
+}
+
+func (s *BillingService) persistStripeLinks(userID uint, customerID, subscriptionID string, resetCancel bool) {
+	if customerID != "" {
+		_ = s.db.Model(&model.User{}).Where("id = ?", userID).Update("stripe_customer_id", customerID).Error
+	}
+	subUpdates := map[string]any{}
+	if subscriptionID != "" {
+		subUpdates["stripe_subscription_id"] = subscriptionID
+	}
+	if resetCancel {
+		subUpdates["cancel_at_period_end"] = false
+	}
+	if len(subUpdates) > 0 {
+		_ = s.db.Model(&model.Subscription{}).Where("user_id = ?", userID).Updates(subUpdates).Error
+	}
+}
+
+func (s *BillingService) syncStripeSubscriptionStatus(res *payment.WebhookResult) error {
+	if res == nil || !res.HasCancelFlag {
+		return nil
+	}
+	var userID uint
+	if res.SubscriptionID != "" {
+		var sub model.Subscription
+		if err := s.db.Select("id", "user_id").Where("stripe_subscription_id = ?", res.SubscriptionID).First(&sub).Error; err == nil {
+			userID = sub.UserID
+		}
+	}
+	if userID == 0 && res.OrderNo != "" {
+		var ord model.Order
+		if err := s.db.Select("user_id").Where("order_no = ?", res.OrderNo).First(&ord).Error; err == nil {
+			userID = ord.UserID
+		}
+	}
+	if userID == 0 {
+		return errors.New("matching subscription not found for Stripe lifecycle event")
+	}
+	updates := map[string]any{"cancel_at_period_end": res.CancelAtPeriodEnd}
+	if res.SubscriptionID != "" {
+		updates["stripe_subscription_id"] = res.SubscriptionID
+	}
+	return s.db.Model(&model.Subscription{}).Where("user_id = ?", userID).Updates(updates).Error
 }
 
 // CreateBillingPortalSession creates a Stripe self-service billing portal link for an authenticated user.
@@ -471,7 +519,7 @@ func (s *BillingService) SendDueRenewalReminders(ctx context.Context, mailSvc *M
 		if err := s.db.Select("id", "email").First(&user, sub.UserID).Error; err != nil || user.Email == nil || strings.TrimSpace(*user.Email) == "" {
 			continue
 		}
-		if err := mailSvc.SendRenewalReminderEmail(ctx, *user.Email, sub.PlanName, sub.ExpireAt, manageURL); err != nil {
+		if err := mailSvc.SendRenewalReminderEmail(ctx, *user.Email, sub.PlanName, sub.ExpireAt, manageURL, sub.CancelAtPeriodEnd); err != nil {
 			continue
 		}
 		expCopy := sub.ExpireAt

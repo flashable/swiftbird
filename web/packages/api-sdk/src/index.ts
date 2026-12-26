@@ -76,7 +76,7 @@ export class SwiftBirdApiClient {
         const snippet = text.trim().slice(0, 80);
         throw new ApiError(
           res.status,
-          `控制面返回了非 JSON 响应 (HTTP ${res.status}${snippet ? `: ${snippet}` : ''})，请检查控制面地址或端口是否冲突`,
+          `API returned a non-JSON response (HTTP ${res.status}${snippet ? `: ${snippet}` : ''}). Please check the API base URL.`,
         );
       }
     }

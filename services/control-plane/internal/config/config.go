@@ -34,6 +34,7 @@ type Config struct {
 	AffiliateMinWithdrawalCents int64
 	InviteRewardDays            int
 	InviteRewardBoth            bool
+	DefaultPlanCurrency         string
 }
 
 func Load() (*Config, error) {
@@ -64,6 +65,7 @@ func Load() (*Config, error) {
 		AffiliateMinWithdrawalCents: int64(getEnvInt("AFFILIATE_MIN_WITHDRAWAL_CENTS", 5000)),
 		InviteRewardDays:            getEnvInt("INVITE_REWARD_DAYS", 15),
 		InviteRewardBoth:            !strings.EqualFold(getEnv("INVITE_REWARD_BOTH", "true"), "false"),
+		DefaultPlanCurrency:         strings.ToUpper(getEnv("DEFAULT_PLAN_CURRENCY", "CNY")),
 	}
 
 	if cfg.AppEnv == "production" {

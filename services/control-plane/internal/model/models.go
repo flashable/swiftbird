@@ -45,6 +45,8 @@ type Subscription struct {
 	TrafficUsedBytes  int64     `gorm:"not null;default:0" json:"traffic_used_bytes"`
 	ExpireAt               time.Time  `gorm:"index" json:"expire_at"`
 	RenewalReminderSentFor *time.Time `json:"-"`
+	StripeSubscriptionID   string     `gorm:"index;size:128" json:"-"`
+	CancelAtPeriodEnd      bool       `gorm:"default:false" json:"cancel_at_period_end"`
 	TrafficResetAt         time.Time  `json:"traffic_reset_at"`
 	Status            string    `gorm:"size:24;not null;default:trial" json:"status"` // trial | active | expired | suspended
 	CreatedAt         time.Time `json:"created_at"`

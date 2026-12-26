@@ -37,9 +37,33 @@ export const metadata: Metadata = {
   },
 };
 
+const SOFTWARE_APP_JSON_LD = {
+  '@context': 'https://schema.org',
+  '@type': 'SoftwareApplication',
+  name: 'SwiftBird',
+  applicationCategory: 'SecurityApplication',
+  operatingSystem: 'Windows, macOS, Android, iOS',
+  url: SITE_URL,
+  description:
+    'One-tap cross-platform VPN with Smart Routing, SHA256-verified installers, and a strict no-logs policy.',
+  offers: {
+    '@type': 'AggregateOffer',
+    priceCurrency: 'USD',
+    lowPrice: '4.99',
+    highPrice: '9.99',
+    offerCount: 3,
+  },
+};
+
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
+      <head>
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(SOFTWARE_APP_JSON_LD) }}
+        />
+      </head>
       <body>{children}</body>
     </html>
   );

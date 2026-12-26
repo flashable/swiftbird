@@ -7,6 +7,7 @@ export interface Subscription {
   traffic_quota_bytes: number;
   traffic_used_bytes: number;
   expire_at: string;
+  cancel_at_period_end?: boolean;
   traffic_reset_at: string;
   status: 'trial' | 'active' | 'expired' | 'suspended' | string;
 }

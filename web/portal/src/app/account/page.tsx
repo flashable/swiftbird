@@ -4,8 +4,11 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { SwiftBirdApiClient } from '@swiftbird/api-sdk';
 import type { Order, User, UserDevice } from '@swiftbird/shared-types';
-import { formatMoney } from '../../lib/i18n';
-import { ShieldIcon } from '../../components/Icons';
+import { formatMoney, type Locale } from '../../lib/i18n';
+import { usePortalLocale } from '../../lib/useLocale';
+import { SiteHeader } from '../../components/SiteHeader';
+import { SiteFooter } from '../../components/SiteFooter';
+import { PlatformIcon, ShieldIcon } from '../../components/Icons';
 
 function resolveApiBase(): string {
   const configured = (process.env.NEXT_PUBLIC_API_BASE || '').trim();
@@ -22,12 +25,156 @@ function resolveApiBase(): string {
 
 const TOKEN_STORAGE_KEY = 'sb_portal_user_token';
 
+const ACCOUNT_TITLE: Record<Locale, string> = {
+  zh: '账号与订阅管理 — 飞羽加速 SwiftBird',
+  en: 'Account & Billing — SwiftBird',
+};
+
+const COPY = {
+  zh: {
+    subtitle: '账号中心',
+    navHome: '首页',
+    navDownloads: '客户端下载',
+    navCheckout: '套餐方案',
+    signOut: '退出登录',
+    loginTitle: '管理你的订阅',
+    loginLead: '使用你的 SwiftBird 账号邮箱登录，查看账单、管理设备或取消自动续费。',
+    emailPlaceholder: 'you@example.com',
+    passwordPlaceholder: '密码',
+    signingIn: '登录中…',
+    signInBtn: '登录',
+    freeTrial: '体验方案',
+    statusLabel: '状态',
+    endsOn: (d: string) => `到期时间 ${d}`,
+    devicesCount: (n: number) => `${n} 台设备`,
+    autoRenewOn: '已开启 Stripe 自动续费',
+    autoRenewOff: '已关闭自动续费 · 当前周期内可继续使用',
+    activeSub: '订阅有效',
+    manageBilling: '管理账单 / 取消续费',
+    opening: '打开中…',
+    upgradeRenew: '升级 / 续费',
+    usageTitle: '本月流量使用',
+    noPortalHint: '完成 Stripe 订阅支付后即可在此自助管理账单或取消自动续费。如需 30 天内退款，请发邮件至 support@swiftbird.app 并附上订单号。',
+    ordersTitle: '订单与账单记录',
+    noOrders: '暂无订单记录。',
+    colOrder: '订单号',
+    colChannel: '渠道',
+    colAmount: '金额',
+    colStatus: '状态',
+    colDate: '日期',
+    devicesTitle: '已登录设备',
+    noDevices: '暂无已注册设备。',
+    deviceActive: '在线 / 有效',
+    deviceRevoked: '已下线',
+    signOutDevice: '下线此设备',
+    removing: '处理中…',
+    trustPrefix: '查看',
+    refundLink: '30 天退款政策',
+    trustMid: '与',
+    privacyLink: '隐私政策',
+    trustSuffix: '。',
+    sessionExpired: '登录已过期，请重新登录。',
+    invalidCreds: '邮箱或密码错误',
+    portalError: '无法打开账单门户',
+    noPortalUrl: '未返回账单门户地址',
+    kickError: '设备下线失败',
+    statusMap: {
+      active: '有效',
+      trial: '体验',
+      expired: '已过期',
+      suspended: '已暂停',
+      pending: '待支付',
+      paid: '已支付',
+      provisioned: '已开通',
+      refunded: '已退款',
+      disputed: '争议中',
+    } as Record<string, string>,
+  },
+  en: {
+    subtitle: 'Account',
+    navHome: 'Home',
+    navDownloads: 'Downloads',
+    navCheckout: 'Plans',
+    signOut: 'Sign Out',
+    loginTitle: 'Manage Subscription',
+    loginLead: 'Sign in with your SwiftBird account email to view invoices, manage devices, or cancel auto-renewal.',
+    emailPlaceholder: 'you@example.com',
+    passwordPlaceholder: 'Password',
+    signingIn: 'Signing in…',
+    signInBtn: 'Sign In',
+    freeTrial: 'Free Trial',
+    statusLabel: 'Status',
+    endsOn: (d: string) => `Ends ${d}`,
+    devicesCount: (n: number) => `${n} devices`,
+    autoRenewOn: 'Auto-renewal active via Stripe',
+    autoRenewOff: 'Auto-renewal off · Access remains until period end',
+    activeSub: 'Active subscription',
+    manageBilling: 'Manage Billing / Cancel',
+    opening: 'Opening…',
+    upgradeRenew: 'Upgrade / Renew',
+    usageTitle: 'Monthly Data Usage',
+    noPortalHint: 'Auto-renewal is managed through Stripe Billing Portal once linked to a Stripe checkout. For refund requests within 30 days, email support@swiftbird.app with your order number.',
+    ordersTitle: 'Orders & Invoices',
+    noOrders: 'No orders yet.',
+    colOrder: 'Order',
+    colChannel: 'Channel',
+    colAmount: 'Amount',
+    colStatus: 'Status',
+    colDate: 'Date',
+    devicesTitle: 'Devices',
+    noDevices: 'No devices registered yet.',
+    deviceActive: 'Active',
+    deviceRevoked: 'Disconnected',
+    signOutDevice: 'Sign Out Device',
+    removing: 'Removing…',
+    trustPrefix: 'See our',
+    refundLink: '30-day refund policy',
+    trustMid: 'and',
+    privacyLink: 'Privacy Policy',
+    trustSuffix: '.',
+    sessionExpired: 'Session expired. Please sign in again.',
+    invalidCreds: 'Invalid email or password',
+    portalError: 'Could not open billing portal',
+    noPortalUrl: 'Billing portal URL was not returned.',
+    kickError: 'Failed to disconnect device',
+    statusMap: {
+      active: 'Active',
+      trial: 'Trial',
+      expired: 'Expired',
+      suspended: 'Suspended',
+      pending: 'Pending',
+      paid: 'Paid',
+      provisioned: 'Active',
+      refunded: 'Refunded',
+      disputed: 'Disputed',
+    } as Record<string, string>,
+  },
+} as const;
+
 function formatBytesGB(bytes: number): string {
   if (!bytes || bytes <= 0) return '0.0 GB';
   return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB`;
 }
 
+function orderStatusClass(status: string): string {
+  if (status === 'provisioned' || status === 'paid' || status === 'active') return 'ok';
+  if (status === 'pending' || status === 'trial') return 'warn';
+  if (status === 'refunded' || status === 'disputed' || status === 'expired') return 'danger';
+  return '';
+}
+
+function normalizePlatformIcon(raw: string): 'windows' | 'macos' | 'android' | 'ios' | 'harmony' {
+  const s = (raw || '').toLowerCase();
+  if (s.includes('mac') || s.includes('darwin')) return 'macos';
+  if (s.includes('android')) return 'android';
+  if (s.includes('ios') || s.includes('iphone') || s.includes('ipad')) return 'ios';
+  if (s.includes('harmony')) return 'harmony';
+  return 'windows';
+}
+
 export default function AccountPage() {
+  const { locale, setLocale } = usePortalLocale(ACCOUNT_TITLE);
+  const t = COPY[locale];
   const client = useMemo(() => new SwiftBirdApiClient(resolveApiBase()), []);
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
@@ -61,11 +208,11 @@ export default function AccountPage() {
       client.setToken(null);
       setToken(null);
       setUser(null);
-      setError(e instanceof Error ? e.message : 'Session expired. Please sign in again.');
+      setError(e instanceof Error ? e.message : t.sessionExpired);
     } finally {
       setLoading(false);
     }
-  }, [client]);
+  }, [client, t.sessionExpired]);
 
   useEffect(() => {
     const saved = typeof window !== 'undefined' ? window.localStorage.getItem(TOKEN_STORAGE_KEY) : null;
@@ -90,7 +237,7 @@ export default function AccountPage() {
       setPassword('');
       await loadAccount();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Invalid email or password');
+      setError(err instanceof Error ? err.message : t.invalidCreds);
     } finally {
       setAuthBusy(false);
     }
@@ -106,9 +253,9 @@ export default function AccountPage() {
         window.location.href = res.url;
         return;
       }
-      setError('Billing portal URL was not returned.');
+      setError(t.noPortalUrl);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not open billing portal');
+      setError(err instanceof Error ? err.message : t.portalError);
     } finally {
       setPortalBusy(false);
     }
@@ -121,7 +268,7 @@ export default function AccountPage() {
       await client.kickMyDevice(deviceUid);
       setDevices((prev) => prev.map((d) => (d.device_uid === deviceUid ? { ...d, revoked: true } : d)));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to disconnect device');
+      setError(err instanceof Error ? err.message : t.kickError);
     } finally {
       setKickingUid(null);
     }
@@ -142,91 +289,96 @@ export default function AccountPage() {
     sub && sub.traffic_quota_bytes > 0
       ? Math.min(100, Math.round((sub.traffic_used_bytes / sub.traffic_quota_bytes) * 100))
       : 0;
+  const formattedExpire = sub?.expire_at
+    ? new Date(sub.expire_at).toLocaleDateString(locale === 'zh' ? 'zh-CN' : 'en-US', {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+      })
+    : '';
 
   return (
     <>
-      <header className="site-nav scrolled">
-        <div className="wrap nav-inner">
-          <Link href="/" className="brand" aria-label="SwiftBird Home">
-            <img src="/logo.svg" alt="" width={34} height={34} className="brand-logo" />
-            <span className="brand-text">
-              <span className="brand-title">SwiftBird</span>
-              <span className="brand-sub">Account</span>
-            </span>
-          </Link>
-          <div className="nav-actions">
-            <Link href="/checkout" className="btn btn-sm">
-              Plans
-            </Link>
-            {user && (
-              <button type="button" className="btn btn-sm" onClick={handleSignOut}>
-                Sign Out
-              </button>
-            )}
-          </div>
-        </div>
-      </header>
+      <SiteHeader
+        locale={locale}
+        onLocaleChange={setLocale}
+        subtitle={t.subtitle}
+        navItems={[
+          { href: '/', label: t.navHome },
+          { href: '/#download', label: t.navDownloads },
+          { href: '/checkout', label: t.navCheckout },
+        ]}
+        onSignOut={user ? handleSignOut : undefined}
+        signOutLabel={user ? t.signOut : undefined}
+        ctaHref={!user ? '/checkout' : undefined}
+        ctaLabel={!user ? t.navCheckout : undefined}
+      />
 
-      <main className="section">
-        <div className="wrap" style={{ maxWidth: 880 }}>
+      <main className="subpage-main">
+        <div className="wrap subpage-narrow">
           {!token || !user ? (
-            <div className="card" style={{ maxWidth: 440, margin: '24px auto', padding: 28 }}>
-              <h1 style={{ margin: '0 0 8px', fontSize: 22 }}>Manage Subscription</h1>
-              <p style={{ margin: '0 0 18px', fontSize: 14, color: 'var(--muted)' }}>
-                Sign in with your SwiftBird account email to view invoices, manage devices, or cancel auto-renewal.
+            <div className="card subpage-card" style={{ maxWidth: 440, margin: '28px auto' }}>
+              <h1 className="subpage-title" style={{ fontSize: 24, marginBottom: 8 }}>{t.loginTitle}</h1>
+              <p style={{ margin: '0 0 20px', fontSize: 14, color: 'var(--muted)', lineHeight: 1.6 }}>
+                {t.loginLead}
               </p>
               <form onSubmit={handleLogin} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                 <input
                   type="email"
                   required
+                  className="input-field"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@example.com"
-                  style={{
-                    padding: '10px 12px',
-                    borderRadius: 8,
-                    border: '1px solid var(--border)',
-                    background: 'var(--bg)',
-                    color: 'var(--text)',
-                  }}
+                  placeholder={t.emailPlaceholder}
                 />
                 <input
                   type="password"
                   required
+                  className="input-field"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Password"
-                  style={{
-                    padding: '10px 12px',
-                    borderRadius: 8,
-                    border: '1px solid var(--border)',
-                    background: 'var(--bg)',
-                    color: 'var(--text)',
-                  }}
+                  placeholder={t.passwordPlaceholder}
                 />
-                {error && <div style={{ fontSize: 13, color: '#fca5a5' }}>{error}</div>}
+                {error && <div className="alert alert-error">{error}</div>}
                 <button type="submit" className="btn btn-primary btn-full" disabled={authBusy || loading}>
-                  {authBusy || loading ? 'Signing in…' : 'Sign In'}
+                  {authBusy || loading ? t.signingIn : t.signInBtn}
                 </button>
               </form>
             </div>
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-              <div className="card" style={{ padding: 24, display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 16 }}>
+            <div className="account-stack">
+              <div className="card account-hero-card">
                 <div>
-                  <div style={{ fontSize: 12, color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                  <div style={{ fontSize: 12, color: 'var(--muted)', letterSpacing: '0.03em' }}>
                     {user.email}
                   </div>
-                  <h1 style={{ margin: '4px 0 6px', fontSize: 24 }}>
-                    {sub?.plan_name || 'Free Trial'}
+                  <h1 className="subpage-title" style={{ fontSize: 26, margin: '4px 0 8px' }}>
+                    {sub?.plan_name || t.freeTrial}
                   </h1>
                   <div style={{ fontSize: 13, color: 'var(--muted)' }}>
-                    Status: <strong style={{ color: sub?.status === 'active' ? 'var(--ok-text)' : 'var(--text)' }}>{sub?.status || 'none'}</strong>
-                    {sub?.expire_at ? ` · Ends ${new Date(sub.expire_at).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}` : ''}
-                    {sub?.max_devices ? ` · ${sub.max_devices} devices` : ''}
+                    {t.statusLabel}:{' '}
+                    <strong style={{ color: sub?.status === 'active' ? 'var(--ok-text)' : 'var(--text)' }}>
+                      {t.statusMap[sub?.status || ''] || sub?.status || '—'}
+                    </strong>
+                    {formattedExpire ? ` · ${t.endsOn(formattedExpire)}` : ''}
+                    {sub?.max_devices ? ` · ${t.devicesCount(sub.max_devices)}` : ''}
                   </div>
+                  {sub?.status === 'active' && (
+                    <div style={{ marginTop: 10 }}>
+                      <span className={`status-pill ${sub.cancel_at_period_end ? 'warn' : 'ok'}`}>
+                        <span className="badge-dot" aria-hidden="true" />
+                        <span>
+                          {sub.cancel_at_period_end
+                            ? t.autoRenewOff
+                            : hasPortal
+                              ? t.autoRenewOn
+                              : t.activeSub}
+                        </span>
+                      </span>
+                    </div>
+                  )}
                 </div>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+                <div>
                   {hasPortal ? (
                     <button
                       type="button"
@@ -234,62 +386,66 @@ export default function AccountPage() {
                       disabled={portalBusy}
                       onClick={() => void handleOpenBillingPortal()}
                     >
-                      {portalBusy ? 'Opening…' : 'Manage Billing / Cancel'}
+                      {portalBusy ? t.opening : t.manageBilling}
                     </button>
                   ) : (
                     <Link href="/checkout" className="btn btn-primary">
-                      Upgrade / Renew
+                      {t.upgradeRenew}
                     </Link>
                   )}
                 </div>
               </div>
 
               {sub && (
-                <div className="card" style={{ padding: 20 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, marginBottom: 8 }}>
-                    <span style={{ fontWeight: 600 }}>Monthly Data Usage</span>
+                <div className="card subpage-card" style={{ padding: '22px 26px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, marginBottom: 10 }}>
+                    <span style={{ fontWeight: 600 }}>{t.usageTitle}</span>
                     <span className="mono" style={{ color: 'var(--muted)' }}>
                       {formatBytesGB(sub.traffic_used_bytes)} / {formatBytesGB(sub.traffic_quota_bytes)} ({usedPct}%)
                     </span>
                   </div>
-                  <div style={{ height: 8, borderRadius: 999, background: 'var(--border)', overflow: 'hidden' }}>
-                    <div style={{ width: `${usedPct}%`, height: '100%', background: 'var(--accent)', transition: 'width 0.25s ease' }} />
+                  <div className="progress-track">
+                    <div className="progress-fill" style={{ width: `${usedPct}%` }} />
                   </div>
                   {!hasPortal && (
-                    <p style={{ margin: '12px 0 0', fontSize: 12, color: 'var(--subtle)' }}>
-                      Auto-renewal is managed through Stripe Billing Portal once linked to a Stripe checkout. For refund requests within 30 days, email support@swiftbird.app with your order number.
+                    <p style={{ margin: '12px 0 0', fontSize: 12, color: 'var(--subtle)', lineHeight: 1.55 }}>
+                      {t.noPortalHint}
                     </p>
                   )}
                 </div>
               )}
 
-              {error && <div className="card" style={{ padding: 14, color: '#fca5a5', fontSize: 13 }}>{error}</div>}
+              {error && <div className="alert alert-error">{error}</div>}
 
-              <div className="card" style={{ padding: 20 }}>
-                <h2 style={{ margin: '0 0 12px', fontSize: 17 }}>Orders &amp; Invoices</h2>
+              <div className="card subpage-card" style={{ padding: '22px 26px' }}>
+                <h2 style={{ margin: '0 0 14px', fontSize: 17 }}>{t.ordersTitle}</h2>
                 {orders.length === 0 ? (
-                  <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)' }}>No orders yet.</p>
+                  <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)' }}>{t.noOrders}</p>
                 ) : (
-                  <div style={{ overflowX: 'auto' }}>
-                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+                  <div className="table-scroll">
+                    <table className="data-table">
                       <thead>
-                        <tr style={{ textAlign: 'left', color: 'var(--muted)', borderBottom: '1px solid var(--border)' }}>
-                          <th style={{ padding: '8px 6px' }}>Order</th>
-                          <th style={{ padding: '8px 6px' }}>Channel</th>
-                          <th style={{ padding: '8px 6px' }}>Amount</th>
-                          <th style={{ padding: '8px 6px' }}>Status</th>
-                          <th style={{ padding: '8px 6px' }}>Date</th>
+                        <tr>
+                          <th>{t.colOrder}</th>
+                          <th>{t.colChannel}</th>
+                          <th>{t.colAmount}</th>
+                          <th>{t.colStatus}</th>
+                          <th>{t.colDate}</th>
                         </tr>
                       </thead>
                       <tbody>
                         {orders.map((o) => (
-                          <tr key={o.id} style={{ borderBottom: '1px solid var(--border)' }}>
-                            <td className="mono" style={{ padding: '10px 6px' }}>{o.order_no}</td>
-                            <td style={{ padding: '10px 6px' }}>{o.channel}</td>
-                            <td style={{ padding: '10px 6px' }}>{formatMoney(o.amount_cents, o.currency, 'en', 2)}</td>
-                            <td style={{ padding: '10px 6px' }}>{o.status}</td>
-                            <td style={{ padding: '10px 6px', color: 'var(--muted)' }}>
-                              {new Date(o.created_at).toLocaleDateString('en-US')}
+                          <tr key={o.id}>
+                            <td className="mono">{o.order_no}</td>
+                            <td>{o.channel}</td>
+                            <td>{formatMoney(o.amount_cents, o.currency, locale, 2)}</td>
+                            <td>
+                              <span className={`status-pill ${orderStatusClass(o.status)}`}>
+                                {t.statusMap[o.status] || o.status}
+                              </span>
+                            </td>
+                            <td style={{ color: 'var(--muted)' }}>
+                              {new Date(o.created_at).toLocaleDateString(locale === 'zh' ? 'zh-CN' : 'en-US')}
                             </td>
                           </tr>
                         ))}
@@ -299,31 +455,26 @@ export default function AccountPage() {
                 )}
               </div>
 
-              <div className="card" style={{ padding: 20 }}>
-                <h2 style={{ margin: '0 0 12px', fontSize: 17 }}>Devices</h2>
+              <div className="card subpage-card" style={{ padding: '22px 26px' }}>
+                <h2 style={{ margin: '0 0 14px', fontSize: 17 }}>{t.devicesTitle}</h2>
                 {devices.length === 0 ? (
-                  <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)' }}>No devices registered yet.</p>
+                  <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)' }}>{t.noDevices}</p>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                     {devices.map((d) => (
-                      <div
-                        key={d.id}
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          gap: 12,
-                          padding: '10px 12px',
-                          borderRadius: 8,
-                          border: '1px solid var(--border)',
-                        }}
-                      >
-                        <div>
-                          <div style={{ fontWeight: 600, fontSize: 14 }}>
-                            {d.device_name || d.platform} <span style={{ color: 'var(--muted)', fontWeight: 400 }}>({d.platform})</span>
-                          </div>
-                          <div className="mono" style={{ fontSize: 12, color: 'var(--subtle)' }}>
-                            {d.device_uid.slice(0, 12)}… · {d.revoked ? 'Disconnected' : 'Active'}
+                      <div key={d.id} className="device-row">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                          <span className="platform-icon-box" style={{ width: 36, height: 36, borderRadius: 9 }}>
+                            <PlatformIcon platform={normalizePlatformIcon(d.platform)} size={18} />
+                          </span>
+                          <div>
+                            <div style={{ fontWeight: 600, fontSize: 14 }}>
+                              {d.device_name || d.platform}{' '}
+                              <span style={{ color: 'var(--muted)', fontWeight: 400 }}>({d.platform})</span>
+                            </div>
+                            <div className="mono" style={{ fontSize: 12, color: 'var(--subtle)', marginTop: 2 }}>
+                              {d.device_uid.slice(0, 12)}… · {d.revoked ? t.deviceRevoked : t.deviceActive}
+                            </div>
                           </div>
                         </div>
                         {!d.revoked && (
@@ -333,7 +484,7 @@ export default function AccountPage() {
                             disabled={kickingUid === d.device_uid}
                             onClick={() => void handleKickDevice(d.device_uid)}
                           >
-                            {kickingUid === d.device_uid ? 'Removing…' : 'Sign Out Device'}
+                            {kickingUid === d.device_uid ? t.removing : t.signOutDevice}
                           </button>
                         )}
                       </div>
@@ -342,17 +493,21 @@ export default function AccountPage() {
                 )}
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--subtle)' }}>
-                <ShieldIcon size={14} />
+              <div className="trust-note">
+                <ShieldIcon size={15} />
                 <span>
-                  See our <Link href="/refund" style={{ color: 'var(--accent)' }}>30-day refund policy</Link> and{' '}
-                  <Link href="/privacy" style={{ color: 'var(--accent)' }}>Privacy Policy</Link>.
+                  {t.trustPrefix}{' '}
+                  <Link href="/refund">{t.refundLink}</Link> {t.trustMid}{' '}
+                  <Link href="/privacy">{t.privacyLink}</Link>
+                  {t.trustSuffix}
                 </span>
               </div>
             </div>
           )}
         </div>
       </main>
+
+      <SiteFooter locale={locale} />
     </>
   );
 }

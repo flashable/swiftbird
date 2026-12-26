@@ -25,12 +25,15 @@ import (
 
 // WebhookResult normalizes verified payment callbacks across all commercial channels + sandbox.
 type WebhookResult struct {
-	OrderNo      string
-	ExternalTxID string
-	CustomerID   string
-	EventType    string // charge | renew | refund | chargeback
-	AmountCents  int64
-	RawPayload   string
+	OrderNo           string
+	ExternalTxID      string
+	CustomerID        string
+	SubscriptionID    string
+	HasCancelFlag     bool
+	CancelAtPeriodEnd bool
+	EventType         string // charge | renew | refund | chargeback | subscription_status
+	AmountCents       int64
+	RawPayload        string
 }
 
 // CheckoutRequest carries normalized parameters needed by real official payment APIs.

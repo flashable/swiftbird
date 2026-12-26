@@ -484,6 +484,9 @@ export default function HomePage() {
             <a href="#faq" className={activeSection === 'faq' ? 'active' : ''}>
               {t.nav.faq}
             </a>
+            <Link href="/account">
+              {t.footer.account}
+            </Link>
           </nav>
 
           <div className="nav-actions">
@@ -540,6 +543,9 @@ export default function HomePage() {
             <a href="#faq" onClick={() => setMenuOpen(false)}>
               {t.nav.faq}
             </a>
+            <Link href="/account" onClick={() => setMenuOpen(false)}>
+              {t.footer.account}
+            </Link>
           </div>
           <a
             href="#download"

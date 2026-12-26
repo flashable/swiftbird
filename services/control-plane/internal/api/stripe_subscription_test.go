@@ -249,7 +249,7 @@ func TestStripeBillingPortalAndRenewalReminder(t *testing.T) {
 		t.Fatalf("create pending order: %v", err)
 	}
 	ts := time.Now().Unix()
-	evt := []byte(`{"id":"evt_cs_portal_1","type":"checkout.session.completed","data":{"object":{"id":"cs_1","customer":"cus_portal_999","client_reference_id":"SBPORTAL001","payment_status":"paid","amount_total":999}}}`)
+	evt := []byte(`{"id":"evt_cs_portal_1","type":"checkout.session.completed","data":{"object":{"id":"cs_1","customer":"cus_portal_999","subscription":"sub_portal_777","client_reference_id":"SBPORTAL001","payment_status":"paid","amount_total":999}}}`)
 	whHeaders := map[string]string{"stripe-signature": signStripePayload(whSecret, ts, evt)}
 	if _, _, err := srv.billing.ProcessWebhook("stripe", whHeaders, evt); err != nil {
 		t.Fatalf("ProcessWebhook failed: %v", err)
@@ -296,6 +296,18 @@ func TestStripeBillingPortalAndRenewalReminder(t *testing.T) {
 		return nil
 	})
 
+	// Sync cancel_at_period_end=true via customer.subscription.updated (matched solely by sub_portal_777)
+	cancelEvt := []byte(`{"id":"evt_sub_cancel_1","type":"customer.subscription.updated","data":{"object":{"id":"sub_portal_777","customer":"cus_portal_999","cancel_at_period_end":true}}}`)
+	cancelHeaders := map[string]string{"stripe-signature": signStripePayload(whSecret, ts, cancelEvt)}
+	if _, evType, err := srv.billing.ProcessWebhook("stripe", cancelHeaders, cancelEvt); err != nil || evType != "subscription_status" {
+		t.Fatalf("expected subscription_status sync, got type=%q err=%v", evType, err)
+	}
+	var syncedSub model.Subscription
+	srv.db.Where("user_id = ?", regResp.User.ID).First(&syncedSub)
+	if !syncedSub.CancelAtPeriodEnd {
+		t.Fatalf("expected CancelAtPeriodEnd=true after customer.subscription.updated")
+	}
+
 	dueAt := time.Now().UTC().Add(3 * 24 * time.Hour)
 	srv.db.Model(&model.Subscription{}).Where("user_id = ?", regResp.User.ID).Updates(map[string]any{
 		"status":                    "active",
@@ -307,8 +319,8 @@ func TestStripeBillingPortalAndRenewalReminder(t *testing.T) {
 	if err != nil || sent1 != 1 {
 		t.Fatalf("expected 1 reminder sent, got %d (err=%v)", sent1, err)
 	}
-	if len(sentTo) != 1 || sentTo[0] != "portal-buyer@example.com" || !strings.Contains(sentSubjects[0], "Pro Annual") {
-		t.Fatalf("unexpected reminder email: to=%v subj=%v", sentTo, sentSubjects)
+	if len(sentTo) != 1 || sentTo[0] != "portal-buyer@example.com" || !strings.Contains(sentSubjects[0], "access ends on") {
+		t.Fatalf("expected canceled-renewal wording, got to=%v subj=%v", sentTo, sentSubjects)
 	}
 	// Second run for same expiry must be deduped
 	sent2, err := srv.billing.SendDueRenewalReminders(context.Background(), srv.Mail(), "https://swiftbird.app")

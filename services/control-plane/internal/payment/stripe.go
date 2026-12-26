@@ -270,6 +270,8 @@ func (p *StripeProvider) VerifyWebhook(headers map[string]string, body []byte) (
 			Object struct {
 				ID                  string            `json:"id"`
 				Customer            string            `json:"customer"`
+				Subscription        string            `json:"subscription"`
+				CancelAtPeriodEnd   bool              `json:"cancel_at_period_end"`
 				ClientReferenceID   string            `json:"client_reference_id"`
 				PaymentStatus       string            `json:"payment_status"`
 				BillingReason       string            `json:"billing_reason"`
@@ -283,7 +285,8 @@ func (p *StripeProvider) VerifyWebhook(headers map[string]string, body []byte) (
 				} `json:"subscription_details"`
 				Parent struct {
 					SubscriptionDetails struct {
-						Metadata map[string]string `json:"metadata"`
+						Subscription string            `json:"subscription"`
+						Metadata     map[string]string `json:"metadata"`
 					} `json:"subscription_details"`
 				} `json:"parent"`
 			} `json:"object"`
@@ -303,11 +306,21 @@ func (p *StripeProvider) VerifyWebhook(headers map[string]string, body []byte) (
 	if orderNo == "" {
 		orderNo = strings.TrimSpace(obj.Parent.SubscriptionDetails.Metadata["order_no"])
 	}
-	if orderNo == "" {
+	isSubLifecycle := evt.Type == "customer.subscription.updated" || evt.Type == "customer.subscription.deleted"
+	subID := strings.TrimSpace(obj.Subscription)
+	if subID == "" {
+		subID = strings.TrimSpace(obj.Parent.SubscriptionDetails.Subscription)
+	}
+	if subID == "" && isSubLifecycle {
+		subID = strings.TrimSpace(obj.ID)
+	}
+	if orderNo == "" && !(isSubLifecycle && subID != "") {
 		return nil, errors.New("Stripe 事件缺少 order_no")
 	}
 
 	ev := "charge"
+	hasCancelFlag := false
+	cancelAtPeriodEnd := false
 	amt := obj.AmountTotal
 	if amt == 0 {
 		amt = obj.AmountPaid
@@ -321,6 +334,14 @@ func (p *StripeProvider) VerifyWebhook(headers map[string]string, body []byte) (
 		if obj.AmountRefunded > 0 {
 			amt = obj.AmountRefunded
 		}
+	case evt.Type == "customer.subscription.updated":
+		ev = "subscription_status"
+		hasCancelFlag = true
+		cancelAtPeriodEnd = obj.CancelAtPeriodEnd
+	case evt.Type == "customer.subscription.deleted":
+		ev = "subscription_status"
+		hasCancelFlag = true
+		cancelAtPeriodEnd = true
 	case evt.Type == "invoice.paid" || evt.Type == "invoice.payment_succeeded":
 		// Initial subscription invoice is already fulfilled via checkout.session.completed.
 		if strings.EqualFold(obj.BillingReason, "subscription_create") {
@@ -345,12 +366,15 @@ func (p *StripeProvider) VerifyWebhook(headers map[string]string, body []byte) (
 		txID = "STRIPE-" + orderNo
 	}
 	return &WebhookResult{
-		OrderNo:      orderNo,
-		ExternalTxID: txID,
-		CustomerID:   strings.TrimSpace(obj.Customer),
-		EventType:    ev,
-		AmountCents:  amt,
-		RawPayload:   string(body),
+		OrderNo:           orderNo,
+		ExternalTxID:      txID,
+		CustomerID:        strings.TrimSpace(obj.Customer),
+		SubscriptionID:    subID,
+		HasCancelFlag:     hasCancelFlag,
+		CancelAtPeriodEnd: cancelAtPeriodEnd,
+		EventType:         ev,
+		AmountCents:       amt,
+		RawPayload:        string(body),
 	}, nil
 }
 
