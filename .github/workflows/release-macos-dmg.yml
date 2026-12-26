@@ -49,18 +49,19 @@ jobs:
           CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/macos/swiftbird-core-amd64 ./cmd/swiftbird-core
           chmod +x dist/macos/swiftbird-core-arm64 dist/macos/swiftbird-core-amd64
 
-      - name: Download sing-box (arm64 & amd64)
+      - name: Build slim sing-box (arm64 & amd64)
         env:
           SB_VER: ${{ github.event.inputs.sing_box_version || '1.14.11' }}
         run: |
           mkdir -p /tmp/sb_build
+          git clone --depth 1 --branch "v${SB_VER}" https://github.com/SagerNet/sing-box.git /tmp/sb_src
+          cd /tmp/sb_src
+          SB_TAGS="with_gvisor,with_quic,with_utls"
           for ARCH in arm64 amd64; do
-            TAR="sing-box-${SB_VER}-darwin-${ARCH}.tar.gz"
-            curl -fSL "https://github.com/SagerNet/sing-box/releases/download/v${SB_VER}/${TAR}" -o "/tmp/sb_build/${TAR}"
-            tar -xzf "/tmp/sb_build/${TAR}" -C /tmp/sb_build
-            cp "/tmp/sb_build/sing-box-${SB_VER}-darwin-${ARCH}/sing-box" "/tmp/sb_build/sing-box-${ARCH}"
+            CGO_ENABLED=0 GOOS=darwin GOARCH="${ARCH}" go build -trimpath -tags "${SB_TAGS}" -ldflags="-s -w -buildid= -X github.com/sagernet/sing-box/constant.Version=${SB_VER}" -o "/tmp/sb_build/sing-box-${ARCH}" ./cmd/sing-box
             chmod +x "/tmp/sb_build/sing-box-${ARCH}"
           done
+          ls -lh /tmp/sb_build/sing-box-*
 
       - name: Build Flutter macOS Release
         working-directory: apps/client-flutter
@@ -122,7 +123,7 @@ jobs:
 
             cp -R "$APP" "$STAGE/飞羽加速.app"
             ln -s /Applications "$STAGE/Applications"
-            hdiutil create -volname "飞羽加速 SwiftBird" -srcfolder "$STAGE" -ov -format UDZO "$OUT_DIR/$DMG_NAME"
+            hdiutil create -volname "飞羽加速 SwiftBird" -srcfolder "$STAGE" -ov -format ULFO "$OUT_DIR/$DMG_NAME"
             shasum -a 256 "$OUT_DIR/$DMG_NAME" | tee "$OUT_DIR/$DMG_NAME.sha256"
             file "$APP/Contents/MacOS/swiftbird-core" "$APP/Contents/MacOS/sing-box"
           }
