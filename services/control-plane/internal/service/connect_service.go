@@ -107,6 +107,9 @@ func (s *ConnectService) ListPublicNodes(sceneTag string) ([]PublicNode, error) 
 		out = append(out, toPublicNode(&n, groupMap[n.GroupID]))
 	}
 	sort.Slice(out, func(i, j int) bool {
+		if (out[i].Status == "online") != (out[j].Status == "online") {
+			return out[i].Status == "online"
+		}
 		if out[i].HealthScore != out[j].HealthScore {
 			return out[i].HealthScore > out[j].HealthScore
 		}
@@ -329,6 +332,9 @@ func (s *ConnectService) resolveTargetNode(nodeUID, sceneTag string) (*model.Nod
 			candidates = nodes
 		}
 		sort.Slice(candidates, func(i, j int) bool {
+			if (candidates[i].Status == "online") != (candidates[j].Status == "online") {
+				return candidates[i].Status == "online"
+			}
 			if candidates[i].HealthScore != candidates[j].HealthScore {
 				return candidates[i].HealthScore > candidates[j].HealthScore
 			}

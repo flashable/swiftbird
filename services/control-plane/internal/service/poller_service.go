@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"html"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"regexp"
@@ -88,19 +87,7 @@ func (p *PoolPoller) RunOnce(ctx context.Context, includeOffers bool) PollSummar
 			now := time.Now().UTC()
 			n.LastProbeAt = &now
 
-			if n.MonthlyTrafficCapBytes > 0 {
-				pct := int(n.MonthlyTrafficUsedBytes * 100 / n.MonthlyTrafficCapBytes)
-				th := n.AutoThrottlePct
-				if th <= 0 || th > 100 {
-					th = 92
-				}
-				if pct >= th && n.Status != "maintenance" {
-					log.Printf("[traffic-breaker] node=%s isolated to maintenance: used=%d/%d (%d%% >= %d%%)",
-						n.NodeUID, n.MonthlyTrafficUsedBytes, n.MonthlyTrafficCapBytes, pct, th)
-					n.Status = "maintenance"
-					n.HealthScore = 0
-				}
-			}
+			ApplyTrafficBreaker(&n)
 
 			if !strings.HasSuffix(n.Host, ".example") && n.Status != "maintenance" {
 				start := time.Now()

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"log"
 	"net/http"
 	"time"
 
@@ -34,7 +33,18 @@ func (s *Server) handleAgentHeartbeat(c *gin.Context) {
 	node.LoadPercent = req.LoadPercent
 	node.OnlineUsers = req.OnlineUsers
 	if req.HealthScore > 0 && req.HealthScore <= 100 {
-		node.HealthScore = req.HealthScore
+		switch node.Status {
+		case "maintenance":
+			node.HealthScore = 0
+		case "degraded":
+			if req.HealthScore > service.DegradedHealthScoreCap {
+				node.HealthScore = service.DegradedHealthScoreCap
+			} else {
+				node.HealthScore = req.HealthScore
+			}
+		default:
+			node.HealthScore = req.HealthScore
+		}
 	}
 	node.LastHeartbeatAt = &now
 	if node.Status == "offline" {
@@ -108,26 +118,11 @@ func (s *Server) handleAgentTrafficReport(c *gin.Context) {
 		}
 	}
 
-	// Track node monthly traffic & auto-throttle/isolate before cloud provider overage billing
+	// Track node monthly traffic & apply two-stage breaker (degrade at threshold, isolate at 100%)
 	throttled := false
 	if nodeTotalDelta > 0 {
 		node.MonthlyTrafficUsedBytes += nodeTotalDelta
-		if node.MonthlyTrafficCapBytes > 0 {
-			pct := int(node.MonthlyTrafficUsedBytes * 100 / node.MonthlyTrafficCapBytes)
-			threshold := node.AutoThrottlePct
-			if threshold <= 0 || threshold > 100 {
-				threshold = 92
-			}
-			if pct >= threshold {
-				if node.Status != "maintenance" {
-					log.Printf("[traffic-breaker] node=%s isolated to maintenance: used=%d/%d (%d%% >= %d%%)",
-						node.NodeUID, node.MonthlyTrafficUsedBytes, node.MonthlyTrafficCapBytes, pct, threshold)
-				}
-				node.Status = "maintenance"
-				node.HealthScore = 0
-				throttled = true
-			}
-		}
+		_, throttled = service.ApplyTrafficBreaker(&node)
 		_ = s.db.Save(&node).Error
 		service.RecordNodeHourlyTraffic(s.db, &node, nodeUpDelta, nodeDownDelta)
 	}

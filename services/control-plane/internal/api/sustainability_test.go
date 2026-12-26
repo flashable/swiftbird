@@ -141,7 +141,9 @@ func TestSustainabilityControls(t *testing.T) {
 		t.Fatalf("expected trial sub NOT reset, got %d", trialSub.TrafficUsedBytes)
 	}
 
-	// 4. Hard circuit breaker at auto_throttle_pct (92% < 100%) isolates node to maintenance & hides from public list
+	// 4. Two-stage circuit breaker:
+	//    Stage 1: >= auto_throttle_pct (92%) and < 100% soft-degrades node to "degraded" with capped HealthScore
+	//    Stage 2: >= 100% hard-isolates node to "maintenance" & hides from public list
 	_ = db.Model(&model.Node{}).Where("node_uid = ?", "node-local-dev-01").Updates(map[string]any{
 		"monthly_traffic_cap_bytes":  10000,
 		"monthly_traffic_used_bytes": 0,
@@ -153,11 +155,56 @@ func TestSustainabilityControls(t *testing.T) {
 		"node_uid": "node-local-dev-01",
 		"records":  []map[string]any{{"user_id": activeDueUser.ID, "upload_bytes": 4600, "download_bytes": 4700}}, // 93%
 	}, map[string]string{"X-Agent-Token": cfg.NodeAgentSharedSecret})
-	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"node_throttled":true`)) || !bytes.Contains(rec.Body.Bytes(), []byte(`"maintenance"`)) {
-		t.Fatalf("expected 93%% >= 92%% to isolate node to maintenance, got: %d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"node_throttled":true`)) || !bytes.Contains(rec.Body.Bytes(), []byte(`"degraded"`)) {
+		t.Fatalf("expected 93%% >= 92%% to degrade node, got: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Heartbeat must NOT flip maintenance back to online
+	// Heartbeat must NOT recover degraded node to online or push HealthScore above cap
+	rec = doJSON(t, router, http.MethodPost, "/api/v1/agent/heartbeat", map[string]any{
+		"node_uid":     "node-local-dev-01",
+		"load_percent": 10,
+		"health_score": 99,
+	}, map[string]string{"X-Agent-Token": cfg.NodeAgentSharedSecret})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("heartbeat failed: %d", rec.Code)
+	}
+	var degraded model.Node
+	_ = db.Where("node_uid = ?", "node-local-dev-01").First(&degraded).Error
+	if degraded.Status != "degraded" || degraded.HealthScore > service.DegradedHealthScoreCap {
+		t.Fatalf("heartbeat must keep degraded node capped, got status=%s health=%d", degraded.Status, degraded.HealthScore)
+	}
+
+	// Public nodes list must still expose degraded node, ordered after online nodes
+	pubNodes, err := connectSvc.ListPublicNodes("")
+	if err != nil {
+		t.Fatalf("list public nodes: %v", err)
+	}
+	seenDegraded := false
+	foundLocal := false
+	for _, n := range pubNodes {
+		if n.Status == "degraded" {
+			seenDegraded = true
+		} else if n.Status == "online" && seenDegraded {
+			t.Fatalf("online node %s must appear before degraded nodes", n.NodeUID)
+		}
+		if n.NodeUID == "node-local-dev-01" {
+			foundLocal = true
+		}
+	}
+	if !foundLocal {
+		t.Fatalf("degraded node should remain listed behind online nodes")
+	}
+
+	// Stage 2: push usage to 100% -> hard isolate to maintenance
+	rec = doJSON(t, router, http.MethodPost, "/api/v1/agent/traffic", map[string]any{
+		"node_uid": "node-local-dev-01",
+		"records":  []map[string]any{{"user_id": activeDueUser.ID, "upload_bytes": 400, "download_bytes": 300}}, // 100%
+	}, map[string]string{"X-Agent-Token": cfg.NodeAgentSharedSecret})
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"node_throttled":true`)) || !bytes.Contains(rec.Body.Bytes(), []byte(`"maintenance"`)) {
+		t.Fatalf("expected 100%% to isolate node to maintenance, got: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Heartbeat must NOT flip maintenance back to online or raise HealthScore above 0
 	rec = doJSON(t, router, http.MethodPost, "/api/v1/agent/heartbeat", map[string]any{
 		"node_uid":     "node-local-dev-01",
 		"load_percent": 10,
@@ -168,12 +215,12 @@ func TestSustainabilityControls(t *testing.T) {
 	}
 	var isolated model.Node
 	_ = db.Where("node_uid = ?", "node-local-dev-01").First(&isolated).Error
-	if isolated.Status != "maintenance" {
-		t.Fatalf("heartbeat must not recover maintenance node, got %s", isolated.Status)
+	if isolated.Status != "maintenance" || isolated.HealthScore != 0 {
+		t.Fatalf("heartbeat must not recover maintenance node, got status=%s health=%d", isolated.Status, isolated.HealthScore)
 	}
 
 	// Public nodes endpoint must exclude isolated node
-	pubNodes, err := connectSvc.ListPublicNodes("")
+	pubNodes, err = connectSvc.ListPublicNodes("")
 	if err != nil {
 		t.Fatalf("list public nodes: %v", err)
 	}
