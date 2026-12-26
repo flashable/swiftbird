@@ -288,6 +288,37 @@ func (m *MailService) VerifyPasswordResetCode(email, code string) error {
 	return m.db.Save(&rec).Error
 }
 
+func (m *MailService) SendRenewalReminderEmail(ctx context.Context, toEmail, planName string, expireAt time.Time, manageURL string) error {
+	toEmail = strings.TrimSpace(strings.ToLower(toEmail))
+	if !isValidEmail(toEmail) {
+		return errors.New("invalid recipient email")
+	}
+	cfg := m.settings.GetSMTPConfig(true)
+	if !cfg.Verified {
+		return errors.New("smtp not verified")
+	}
+	if err := validateSMTPConfigForSend(cfg); err != nil {
+		return err
+	}
+	if strings.TrimSpace(planName) == "" {
+		planName = "SwiftBird Subscription"
+	}
+	if strings.TrimSpace(manageURL) == "" {
+		manageURL = "https://swiftbird.app/account"
+	}
+	dateStr := expireAt.UTC().Format("January 2, 2006")
+	subject := fmt.Sprintf("SwiftBird: Your %s period ends on %s", planName, dateStr)
+	body := fmt.Sprintf(`<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;line-height:1.7;color:#111827;max-width:560px">
+<h2 style="margin:0 0 12px;font-size:20px">Upcoming Renewal Notice</h2>
+<p>Hi there,</p>
+<p>Your <strong>%s</strong> billing period is scheduled to end on <strong>%s (UTC)</strong>.</p>
+<p>If you enabled auto-renewal via Stripe, your subscription will renew automatically with no interruption. To review your billing details, download receipts, or cancel auto-renewal before the renewal date, visit your account page:</p>
+<p style="margin:20px 0"><a href="%s" style="display:inline-block;padding:10px 18px;border-radius:8px;background:#0284c7;color:#ffffff;text-decoration:none;font-weight:600">Manage Subscription</a></p>
+<p style="color:#6b7280;font-size:13px">Questions or refund requests? Reply to support@swiftbird.app with your account email.</p>
+</div>`, planName, dateStr, manageURL)
+	return m.sender(ctx, cfg, toEmail, subject, body)
+}
+
 func validateSMTPConfigForSend(cfg SMTPConfig) error {
 	if cfg.FromEmail == "" || !isValidEmail(cfg.FromEmail) {
 		return errors.New("请先填写有效的发件人邮箱")

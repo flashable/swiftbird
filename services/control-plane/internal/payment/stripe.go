@@ -269,6 +269,7 @@ func (p *StripeProvider) VerifyWebhook(headers map[string]string, body []byte) (
 		Data struct {
 			Object struct {
 				ID                  string            `json:"id"`
+				Customer            string            `json:"customer"`
 				ClientReferenceID   string            `json:"client_reference_id"`
 				PaymentStatus       string            `json:"payment_status"`
 				BillingReason       string            `json:"billing_reason"`
@@ -346,10 +347,60 @@ func (p *StripeProvider) VerifyWebhook(headers map[string]string, body []byte) (
 	return &WebhookResult{
 		OrderNo:      orderNo,
 		ExternalTxID: txID,
+		CustomerID:   strings.TrimSpace(obj.Customer),
 		EventType:    ev,
 		AmountCents:  amt,
 		RawPayload:   string(body),
 	}, nil
+}
+
+// CreateBillingPortalSession creates a Stripe Customer Portal URL for self-service subscription management.
+func (p *StripeProvider) CreateBillingPortalSession(customerID, returnURL string) (string, error) {
+	if !p.IsConfigured() {
+		return "", errors.New("Stripe billing portal is not configured")
+	}
+	customerID = strings.TrimSpace(customerID)
+	if customerID == "" {
+		return "", errors.New("missing stripe customer id")
+	}
+	form := url.Values{}
+	form.Set("customer", customerID)
+	if strings.TrimSpace(returnURL) != "" {
+		form.Set("return_url", strings.TrimSpace(returnURL))
+	}
+
+	httpReq, err := http.NewRequest(http.MethodPost, p.apiBase()+"/v1/billing_portal/sessions", strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", err
+	}
+	httpReq.SetBasicAuth(strings.TrimSpace(p.cfg.APIKey), "")
+	httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	resp, err := sharedHTTPClient.Do(httpReq)
+	if err != nil {
+		return "", fmt.Errorf("request Stripe billing portal failed: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		var se struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		_ = json.Unmarshal(raw, &se)
+		if se.Error.Message != "" {
+			return "", fmt.Errorf("Stripe billing portal failed: %s", se.Error.Message)
+		}
+		return "", fmt.Errorf("Stripe billing portal failed (HTTP %d)", resp.StatusCode)
+	}
+	var parsed struct {
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil || parsed.URL == "" {
+		return "", errors.New("Stripe did not return a billing portal URL")
+	}
+	return parsed.URL, nil
 }
 
 func (p *StripeProvider) WebhookSuccessResponse() (int, string, []byte) { return defaultJSONSuccess() }

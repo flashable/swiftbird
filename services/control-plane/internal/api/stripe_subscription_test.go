@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/swiftbird/ai-vpn-system/services/control-plane/internal/model"
 	"github.com/swiftbird/ai-vpn-system/services/control-plane/internal/payment"
+	"github.com/swiftbird/ai-vpn-system/services/control-plane/internal/service"
 )
 
 func signStripePayload(secret string, ts int64, body []byte) string {
@@ -159,13 +161,166 @@ func TestStripeSubscriptionModeAndRenewalWebhook(t *testing.T) {
 	}
 
 	// Confirm Stripe VerifyWebhook parses nested parent.subscription_details.metadata.order_no for renewals
-	cycleEvt := []byte(`{"id":"evt_renew_cycle_2","type":"invoice.paid","data":{"object":{"id":"in_2","billing_reason":"subscription_cycle","amount_paid":5988,"parent":{"subscription_details":{"metadata":{"order_no":"SBORIGIN001"}}}}}}`)
+	cycleEvt := []byte(`{"id":"evt_renew_cycle_2","type":"invoice.paid","data":{"object":{"id":"in_2","customer":"cus_test_123","billing_reason":"subscription_cycle","amount_paid":5988,"parent":{"subscription_details":{"metadata":{"order_no":"SBORIGIN001"}}}}}}`)
 	parsed, err := provider.VerifyWebhook(map[string]string{"stripe-signature": signStripePayload(whSecret, ts, cycleEvt)}, cycleEvt)
 	if err != nil {
 		t.Fatalf("VerifyWebhook renewal failed: %v", err)
 	}
-	if parsed.EventType != "renew" || parsed.OrderNo != "SBORIGIN001" || parsed.AmountCents != 5988 || parsed.ExternalTxID != "evt_renew_cycle_2" {
+	if parsed.EventType != "renew" || parsed.OrderNo != "SBORIGIN001" || parsed.AmountCents != 5988 || parsed.ExternalTxID != "evt_renew_cycle_2" || parsed.CustomerID != "cus_test_123" {
 		t.Fatalf("unexpected parsed renewal webhook: %+v", parsed)
 	}
 	_ = cfg
+}
+
+func TestStripeBillingPortalAndRenewalReminder(t *testing.T) {
+	var gotPortalCustomer, gotPortalReturnURL string
+	mockStripe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/billing_portal/sessions" {
+			gotPortalCustomer = r.Form.Get("customer")
+			gotPortalReturnURL = r.Form.Get("return_url")
+			_, _ = w.Write([]byte(`{"id":"bps_test_1","url":"https://billing.stripe.test/p/session/bps_test_1"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mockStripe.Close()
+
+	srv, _, _ := newTestServer(t)
+	router := srv.Router()
+
+	const whSecret = "whsec_test_portal_secret"
+	payCfg := service.PaymentConfig{
+		SandboxEnabled: false,
+		PublicBaseURL:  "https://swiftbird.app",
+		Channels: map[string]service.PaymentChannelConfig{
+			"stripe": {
+				Enabled:    true,
+				APIKey:     "sk_test_mock_portal",
+				Secret:     whSecret,
+				APIBaseURL: mockStripe.URL,
+			},
+		},
+	}
+	srv.billing.ApplyPaymentConfig(payCfg)
+
+	// Register buyer
+	rec := doJSON(t, router, http.MethodPost, "/api/v1/auth/register", map[string]any{
+		"email":      "portal-buyer@example.com",
+		"password":   "PortalPass123",
+		"device_uid": "portal-dev-01",
+		"platform":   "windows",
+	}, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("register failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var regResp struct {
+		Token string     `json:"token"`
+		User  model.User `json:"user"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &regResp)
+	headers := map[string]string{"Authorization": "Bearer " + regResp.Token}
+
+	// Before linking Stripe customer, /billing/portal returns 400 and has_billing_portal is false
+	meRec := doJSON(t, router, http.MethodGet, "/api/v1/me", nil, headers)
+	if strings.Contains(meRec.Body.String(), `"has_billing_portal":true`) {
+		t.Fatalf("expected has_billing_portal=false before checkout, got %s", meRec.Body.String())
+	}
+	bpFail := doJSON(t, router, http.MethodPost, "/api/v1/billing/portal", map[string]any{}, headers)
+	if bpFail.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 without customer id, got %d", bpFail.Code)
+	}
+
+	// Create pending order and deliver checkout.session.completed webhook with customer ID
+	order := model.Order{
+		OrderNo:     "SBPORTAL001",
+		UserID:      regResp.User.ID,
+		PlanID:      1,
+		Channel:     "stripe",
+		AmountCents: 999,
+		Currency:    "USD",
+		Status:      "pending",
+	}
+	if err := srv.db.Create(&order).Error; err != nil {
+		t.Fatalf("create pending order: %v", err)
+	}
+	ts := time.Now().Unix()
+	evt := []byte(`{"id":"evt_cs_portal_1","type":"checkout.session.completed","data":{"object":{"id":"cs_1","customer":"cus_portal_999","client_reference_id":"SBPORTAL001","payment_status":"paid","amount_total":999}}}`)
+	whHeaders := map[string]string{"stripe-signature": signStripePayload(whSecret, ts, evt)}
+	if _, _, err := srv.billing.ProcessWebhook("stripe", whHeaders, evt); err != nil {
+		t.Fatalf("ProcessWebhook failed: %v", err)
+	}
+
+	// Now /me reports has_billing_portal=true and /billing/portal returns Stripe session URL
+	meRec2 := doJSON(t, router, http.MethodGet, "/api/v1/me", nil, headers)
+	if !strings.Contains(meRec2.Body.String(), `"has_billing_portal":true`) {
+		t.Fatalf("expected has_billing_portal=true after webhook, got %s", meRec2.Body.String())
+	}
+	if strings.Contains(meRec2.Body.String(), "cus_portal_999") {
+		t.Fatalf("raw stripe_customer_id must not leak in /me JSON: %s", meRec2.Body.String())
+	}
+	bpOk := doJSON(t, router, http.MethodPost, "/api/v1/billing/portal", map[string]any{
+		"return_url": "http://127.0.0.1:3000/account",
+	}, headers)
+	if bpOk.Code != http.StatusOK {
+		t.Fatalf("expected 200 from /billing/portal, got %d %s", bpOk.Code, bpOk.Body.String())
+	}
+	if gotPortalCustomer != "cus_portal_999" || gotPortalReturnURL != "http://127.0.0.1:3000/account" {
+		t.Fatalf("unexpected portal params: customer=%q return=%q", gotPortalCustomer, gotPortalReturnURL)
+	}
+	if !strings.Contains(bpOk.Body.String(), "bps_test_1") {
+		t.Fatalf("expected portal url in response: %s", bpOk.Body.String())
+	}
+
+	// Verify SendDueRenewalReminders sends once per expiry cycle
+	if _, err := srv.Settings().SaveSMTPConfig(service.SMTPConfig{
+		Provider:   "resend",
+		Encryption: "api",
+		FromEmail:  "no-reply@swiftbird.app",
+		Password:   "re_test_key",
+	}); err != nil {
+		t.Fatalf("save smtp config: %v", err)
+	}
+	if err := srv.Settings().MarkSMTPVerified(true); err != nil {
+		t.Fatalf("mark smtp verified: %v", err)
+	}
+	var sentTo []string
+	var sentSubjects []string
+	srv.Mail().SetSender(func(_ context.Context, _ service.SMTPConfig, to, subject, _ string) error {
+		sentTo = append(sentTo, to)
+		sentSubjects = append(sentSubjects, subject)
+		return nil
+	})
+
+	dueAt := time.Now().UTC().Add(3 * 24 * time.Hour)
+	srv.db.Model(&model.Subscription{}).Where("user_id = ?", regResp.User.ID).Updates(map[string]any{
+		"status":                    "active",
+		"plan_name":                 "Pro Annual",
+		"expire_at":                 dueAt,
+		"renewal_reminder_sent_for": nil,
+	})
+	sent1, err := srv.billing.SendDueRenewalReminders(context.Background(), srv.Mail(), "https://swiftbird.app")
+	if err != nil || sent1 != 1 {
+		t.Fatalf("expected 1 reminder sent, got %d (err=%v)", sent1, err)
+	}
+	if len(sentTo) != 1 || sentTo[0] != "portal-buyer@example.com" || !strings.Contains(sentSubjects[0], "Pro Annual") {
+		t.Fatalf("unexpected reminder email: to=%v subj=%v", sentTo, sentSubjects)
+	}
+	// Second run for same expiry must be deduped
+	sent2, err := srv.billing.SendDueRenewalReminders(context.Background(), srv.Mail(), "https://swiftbird.app")
+	if err != nil || sent2 != 0 {
+		t.Fatalf("expected 0 reminders on duplicate run, got %d (err=%v)", sent2, err)
+	}
+	// Expiry > 7 days out must not trigger reminder
+	srv.db.Model(&model.Subscription{}).Where("user_id = ?", regResp.User.ID).Updates(map[string]any{
+		"expire_at": time.Now().UTC().Add(20 * 24 * time.Hour),
+	})
+	sent3, err := srv.billing.SendDueRenewalReminders(context.Background(), srv.Mail(), "https://swiftbird.app")
+	if err != nil || sent3 != 0 {
+		t.Fatalf("expected 0 reminders for far-future expiry, got %d (err=%v)", sent3, err)
+	}
 }

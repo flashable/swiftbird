@@ -27,6 +27,7 @@ import (
 type WebhookResult struct {
 	OrderNo      string
 	ExternalTxID string
+	CustomerID   string
 	EventType    string // charge | renew | refund | chargeback
 	AmountCents  int64
 	RawPayload   string

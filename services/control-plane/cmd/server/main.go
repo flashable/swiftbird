@@ -77,6 +77,13 @@ func main() {
 				if resetN, err := billingSvc.ResetDueSubscriptionQuotas(); err == nil && resetN > 0 {
 					log.Printf("[quota-scheduler] reset %d subscriptions", resetN)
 				}
+				portalBase := os.Getenv("PORTAL_BASE_URL")
+				if portalBase == "" {
+					portalBase = os.Getenv("PUBLIC_BASE_URL")
+				}
+				if sentN, err := billingSvc.SendDueRenewalReminders(bgCtx, srv.Mail(), portalBase); err == nil && sentN > 0 {
+					log.Printf("[renewal-reminder] sent %d upcoming renewal notices", sentN)
+				}
 			}
 		}
 	}()

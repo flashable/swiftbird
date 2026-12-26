@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -132,9 +133,61 @@ func (s *Server) handleGetMe(c *gin.Context) {
 	}
 	online, _ := s.state.GetUserOnlineSessions(c.Request.Context(), uid)
 	c.JSON(http.StatusOK, gin.H{
-		"user":            user,
-		"online_sessions": online,
+		"user":               user,
+		"has_billing_portal": user.StripeCustomerID != "",
+		"online_sessions":    online,
 	})
+}
+
+func (s *Server) handleCreateBillingPortal(c *gin.Context) {
+	var req struct {
+		ReturnURL string `json:"return_url"`
+	}
+	_ = c.ShouldBindJSON(&req)
+	retURL := strings.TrimSpace(req.ReturnURL)
+	if retURL != "" && !s.isAllowedReturnURL(retURL) {
+		retURL = ""
+	}
+	if retURL == "" {
+		origin := strings.TrimRight(strings.TrimSpace(c.GetHeader("Origin")), "/")
+		if origin != "" && (originAllowed(origin, s.cfg.CORSAllowOrigins) || s.cfg.AppEnv != "production") {
+			retURL = origin + "/account"
+		} else if payURL := strings.TrimRight(strings.TrimSpace(s.settings.GetPaymentConfig(false).PublicBaseURL), "/"); payURL != "" {
+			retURL = payURL + "/account"
+		} else {
+			retURL = "https://swiftbird.app/account"
+		}
+	}
+	portalURL, err := s.billing.CreateBillingPortalSession(currentUID(c), retURL)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"url": portalURL})
+}
+
+func (s *Server) isAllowedReturnURL(raw string) bool {
+	u := strings.TrimSpace(raw)
+	if !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
+		return false
+	}
+	for _, pat := range s.cfg.CORSAllowOrigins {
+		p := strings.TrimRight(strings.TrimSpace(pat), "/")
+		if p == "*" {
+			return true
+		}
+		if p != "" && (u == p || strings.HasPrefix(u, p+"/")) {
+			return true
+		}
+		if strings.HasPrefix(p, "https://*.") && strings.HasPrefix(u, "https://") {
+			suffix := strings.TrimPrefix(p, "https://*")
+			hostPart := strings.SplitN(strings.TrimPrefix(u, "https://"), "/", 2)[0]
+			if strings.HasSuffix(hostPart, suffix) && len(hostPart) > len(suffix) {
+				return true
+			}
+		}
+	}
+	return s.cfg.AppEnv != "production" && (strings.HasPrefix(u, "http://127.0.0.1") || strings.HasPrefix(u, "http://localhost"))
 }
 
 func (s *Server) handleListMyDevices(c *gin.Context) {

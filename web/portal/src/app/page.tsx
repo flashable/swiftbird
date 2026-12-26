@@ -1105,6 +1105,7 @@ export default function HomePage() {
             </div>
 
             <div className="footer-links">
+              <Link href="/account">{t.footer.account}</Link>
               <Link href="/privacy">{t.footer.privacy}</Link>
               <Link href="/terms">{t.footer.terms}</Link>
               <Link href="/refund">{t.footer.refund}</Link>

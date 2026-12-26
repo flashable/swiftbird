@@ -27,6 +27,7 @@ import type {
   Subscription,
   Ticket,
   User,
+  UserDevice,
   VpsOffer,
   WithdrawalRequest,
 } from '@swiftbird/shared-types';
@@ -164,7 +165,29 @@ export class SwiftBirdApiClient {
   }
 
   getMe() {
-    return this.request<{ user: User; online_sessions: OnlineSession[] }>('/api/v1/me');
+    return this.request<{ user: User; has_billing_portal?: boolean; online_sessions: OnlineSession[] }>('/api/v1/me');
+  }
+
+  listMyOrders() {
+    return this.request<{ orders: Order[] }>('/api/v1/orders');
+  }
+
+  listMyDevices() {
+    return this.request<{ devices: UserDevice[]; online_sessions: OnlineSession[] }>('/api/v1/devices');
+  }
+
+  kickMyDevice(deviceUid: string) {
+    return this.request<{ kicked: boolean; device_uid: string }>(
+      `/api/v1/devices/${encodeURIComponent(deviceUid)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  createBillingPortalSession(return_url = '') {
+    return this.request<{ url: string }>('/api/v1/billing/portal', {
+      method: 'POST',
+      body: JSON.stringify(return_url ? { return_url } : {}),
+    });
   }
 
   // --- Channel Agent Portal ---

@@ -262,9 +262,14 @@ function CheckoutInner() {
                 Your SwiftBird subscription is active
                 {orderStatus?.order_no ? ` (Order ${orderStatus.order_no})` : ''}. Sign in inside the app with the same email to connect immediately.
               </p>
-              <Link href="/#download" className="btn btn-primary">
-                Download Client Apps
-              </Link>
+              <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
+                <Link href="/#download" className="btn btn-primary">
+                  Download Client Apps
+                </Link>
+                <Link href="/account" className="btn">
+                  Manage Subscription
+                </Link>
+              </div>
             </div>
           ) : loading ? (
             <div className="card" style={{ padding: 32 }}>Loading plans…</div>

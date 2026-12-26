@@ -149,6 +149,7 @@ func (s *Server) Router() *gin.Engine {
 			authed.GET("/orders", s.handleListMyOrders)
 			authed.GET("/orders/:order_no", s.handleGetMyOrder)
 			authed.POST("/orders/:order_no/sandbox-pay", s.handleSandboxPayOrder)
+			authed.POST("/billing/portal", s.handleCreateBillingPortal)
 
 			authed.GET("/tickets", s.handleListMyTickets)
 			authed.POST("/tickets", s.handleCreateTicket)

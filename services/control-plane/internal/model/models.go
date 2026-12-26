@@ -8,8 +8,9 @@ type User struct {
 	GuestDeviceID *string   `gorm:"uniqueIndex;size:128" json:"guest_device_id"`
 	PasswordHash  string    `gorm:"size:255" json:"-"`
 	InviteCode    string    `gorm:"uniqueIndex;size:32;not null" json:"invite_code"`
-	ReferrerID    *uint     `gorm:"index" json:"referrer_id"`
-	Role          string    `gorm:"size:24;not null;default:user" json:"role"` // user | agent | admin
+	ReferrerID       *uint     `gorm:"index" json:"referrer_id"`
+	StripeCustomerID string    `gorm:"index;size:128" json:"-"`
+	Role             string    `gorm:"size:24;not null;default:user" json:"role"` // user | agent | admin
 	Status        string    `gorm:"size:24;not null;default:active" json:"status"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
@@ -42,8 +43,9 @@ type Subscription struct {
 	MaxDevices        int       `gorm:"not null;default:2" json:"max_devices"`
 	TrafficQuotaBytes int64     `gorm:"not null;default:0" json:"traffic_quota_bytes"`
 	TrafficUsedBytes  int64     `gorm:"not null;default:0" json:"traffic_used_bytes"`
-	ExpireAt          time.Time `gorm:"index" json:"expire_at"`
-	TrafficResetAt    time.Time `json:"traffic_reset_at"`
+	ExpireAt               time.Time  `gorm:"index" json:"expire_at"`
+	RenewalReminderSentFor *time.Time `json:"-"`
+	TrafficResetAt         time.Time  `json:"traffic_reset_at"`
 	Status            string    `gorm:"size:24;not null;default:trial" json:"status"` // trial | active | expired | suspended
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`

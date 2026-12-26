@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -412,11 +413,74 @@ func (s *BillingService) ProcessWebhook(channel string, headers map[string]strin
 		return &o, res.EventType, nil
 	case "renew":
 		order, _, err := s.RenewOrder(res.OrderNo, provider.Channel(), res.ExternalTxID, res.AmountCents, res.RawPayload)
+		if err == nil && res.CustomerID != "" && provider.Channel() == "stripe" && order != nil && order.UserID > 0 {
+			_ = s.db.Model(&model.User{}).Where("id = ?", order.UserID).Update("stripe_customer_id", res.CustomerID).Error
+		}
 		return order, res.EventType, err
 	default:
 		order, _, err := s.CompleteOrder(res.OrderNo, provider.Channel(), res.ExternalTxID, res.RawPayload)
+		if err == nil && res.CustomerID != "" && provider.Channel() == "stripe" && order != nil && order.UserID > 0 {
+			_ = s.db.Model(&model.User{}).Where("id = ?", order.UserID).Update("stripe_customer_id", res.CustomerID).Error
+		}
 		return order, res.EventType, err
 	}
+}
+
+// CreateBillingPortalSession creates a Stripe self-service billing portal link for an authenticated user.
+func (s *BillingService) CreateBillingPortalSession(userID uint, returnURL string) (string, error) {
+	var user model.User
+	if err := s.db.Select("id", "stripe_customer_id").First(&user, userID).Error; err != nil {
+		return "", errors.New("user not found")
+	}
+	if strings.TrimSpace(user.StripeCustomerID) == "" {
+		return "", errors.New("no Stripe subscription profile linked to this account yet")
+	}
+	provider, ok := s.registry.Get("stripe")
+	if !ok || !s.registry.IsReady("stripe") {
+		return "", errors.New("Stripe billing portal is not enabled")
+	}
+	sp, ok := provider.(*payment.StripeProvider)
+	if !ok {
+		return "", errors.New("Stripe provider unavailable")
+	}
+	return sp.CreateBillingPortalSession(user.StripeCustomerID, returnURL)
+}
+
+// SendDueRenewalReminders emails active subscribers once per cycle within 7 days before expire_at.
+func (s *BillingService) SendDueRenewalReminders(ctx context.Context, mailSvc *MailService, portalBaseURL string) (int, error) {
+	if mailSvc == nil {
+		return 0, nil
+	}
+	now := time.Now().UTC()
+	horizon := now.Add(7 * 24 * time.Hour)
+	var due []model.Subscription
+	err := s.db.Where(
+		"status = ? AND expire_at > ? AND expire_at <= ? AND (renewal_reminder_sent_for IS NULL OR renewal_reminder_sent_for < expire_at)",
+		"active", now, horizon,
+	).Find(&due).Error
+	if err != nil {
+		return 0, err
+	}
+	manageURL := "https://swiftbird.app/account"
+	if base := strings.TrimRight(strings.TrimSpace(portalBaseURL), "/"); base != "" {
+		manageURL = base + "/account"
+	}
+	sent := 0
+	for _, sub := range due {
+		var user model.User
+		if err := s.db.Select("id", "email").First(&user, sub.UserID).Error; err != nil || user.Email == nil || strings.TrimSpace(*user.Email) == "" {
+			continue
+		}
+		if err := mailSvc.SendRenewalReminderEmail(ctx, *user.Email, sub.PlanName, sub.ExpireAt, manageURL); err != nil {
+			continue
+		}
+		expCopy := sub.ExpireAt
+		if err := s.db.Model(&model.Subscription{}).Where("id = ?", sub.ID).
+			Update("renewal_reminder_sent_for", &expCopy).Error; err == nil {
+			sent++
+		}
+	}
+	return sent, nil
 }
 
 // RenewOrder idempotently creates a distinct renewal order from an original subscription order,

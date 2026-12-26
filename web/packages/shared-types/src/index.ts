@@ -168,6 +168,18 @@ export interface Order {
   created_at: string;
 }
 
+export interface UserDevice {
+  id: number;
+  user_id: number;
+  device_uid: string;
+  platform: string;
+  device_name: string;
+  app_version: string;
+  last_ip: string;
+  last_active_at: string;
+  revoked: boolean;
+}
+
 export interface OnlineSession {
   session_id: string;
   user_id: number;

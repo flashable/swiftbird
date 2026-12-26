@@ -115,6 +115,7 @@ export interface PortalDictionary {
   footer: {
     brandLine: string;
     platforms: string;
+    account: string;
     privacy: string;
     terms: string;
     refund: string;
@@ -302,6 +303,7 @@ export const DICT: Record<Locale, PortalDictionary> = {
     footer: {
       brandLine: '飞羽加速 SwiftBird',
       platforms: 'Windows / macOS / Android / iOS / HarmonyOS NEXT',
+      account: '我的账号',
       privacy: '隐私政策',
       terms: '服务条款',
       refund: '退款政策',
@@ -487,6 +489,7 @@ export const DICT: Record<Locale, PortalDictionary> = {
     footer: {
       brandLine: 'SwiftBird',
       platforms: 'Cross-Platform Smart VPN',
+      account: 'Manage Account',
       privacy: 'Privacy Policy',
       terms: 'Terms of Service',
       refund: 'Refund Policy',
