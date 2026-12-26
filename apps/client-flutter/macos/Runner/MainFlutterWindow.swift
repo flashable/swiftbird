@@ -1,5 +1,20 @@
 import Cocoa
+import Darwin
 import FlutterMacOS
+
+private func detectMacHardwareArch() -> String {
+  var arm64Flag: Int32 = 0
+  var size = MemoryLayout<Int32>.size
+  // Returns 1 on Apple Silicon even when running an x86_64 binary under Rosetta 2.
+  if sysctlbyname("hw.optional.arm64", &arm64Flag, &size, nil, 0) == 0, arm64Flag == 1 {
+    return "arm64"
+  }
+  #if arch(arm64)
+  return "arm64"
+  #else
+  return "x64"
+  #endif
+}
 
 class MainFlutterWindow: NSWindow {
   override func awakeFromNib() {
@@ -25,12 +40,13 @@ class MainFlutterWindow: NSWindow {
       switch call.method {
       case "getAppInfo":
         let info = Bundle.main.infoDictionary
-        let name = (info?["CFBundleShortVersionString"] as? String) ?? "1.0.4"
-        let rawCode = (info?["CFBundleVersion"] as? String) ?? "104"
-        let code = Int(rawCode) ?? 104
+        let name = (info?["CFBundleShortVersionString"] as? String) ?? "1.0.5"
+        let rawCode = (info?["CFBundleVersion"] as? String) ?? "105"
+        let code = Int(rawCode) ?? 105
         result([
           "version_name": name,
           "version_code": code,
+          "arch": detectMacHardwareArch(),
         ])
       case "getDeviceModel":
         let name = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

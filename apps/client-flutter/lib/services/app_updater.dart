@@ -9,10 +9,12 @@ import 'api_client.dart' show createDirectHttpClient;
 class AppVersionInfo {
   final String versionName;
   final int versionCode;
+  final String arch;
 
   const AppVersionInfo({
     required this.versionName,
     required this.versionCode,
+    this.arch = '',
   });
 }
 
@@ -46,25 +48,41 @@ class UpdateInstallResult {
 /// and Windows (.exe/.msi installer or .zip detached replace).
 class AppUpdater {
   static const _channel = MethodChannel('com.swiftbird.vpn/native');
-  static const fallbackVersionName = '1.0.4';
-  static const fallbackVersionCode = 104;
+  static const fallbackVersionName = '1.0.5';
+  static const fallbackVersionCode = 105;
+
+  static String _fallbackArch() {
+    if (Platform.isMacOS) {
+      final ver = Platform.version.toLowerCase();
+      if (ver.contains('arm64') || ver.contains('aarch64')) return 'arm64';
+      if (ver.contains('x64') || ver.contains('x86_64') || ver.contains('amd64')) return 'x64';
+    }
+    return '';
+  }
 
   static Future<AppVersionInfo> getAppInfo() async {
+    final fallbackArch = _fallbackArch();
     if (Platform.isAndroid || Platform.isMacOS) {
       try {
         final res = await _channel.invokeMapMethod<String, dynamic>('getAppInfo');
         if (res != null) {
           final name = (res['version_name'] as String?)?.trim();
           final code = (res['version_code'] as num?)?.toInt();
+          final arch = (res['arch'] as String?)?.trim().toLowerCase() ?? '';
           if (name != null && name.isNotEmpty && code != null && code > 0) {
-            return AppVersionInfo(versionName: name, versionCode: code);
+            return AppVersionInfo(
+              versionName: name,
+              versionCode: code,
+              arch: arch.isNotEmpty ? arch : fallbackArch,
+            );
           }
         }
       } catch (_) {}
     }
-    return const AppVersionInfo(
+    return AppVersionInfo(
       versionName: fallbackVersionName,
       versionCode: fallbackVersionCode,
+      arch: fallbackArch,
     );
   }
 

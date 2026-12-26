@@ -104,12 +104,8 @@ func (s *Server) handleAdminUpdateRelease(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	// Guarantee only ONE live release per platform is shown on the official website
-	if rel.Published {
-		_ = s.db.Model(&model.AppRelease{}).
-			Where("platform = ? AND id <> ? AND published = ?", rel.Platform, rel.ID, true).
-			Update("published", false).Error
-	}
+	// Guarantee only ONE live release per platform (or per CPU arch on macOS).
+	s.unpublishSiblingReleases(rel)
 	c.JSON(http.StatusOK, gin.H{"release": rel})
 }
 

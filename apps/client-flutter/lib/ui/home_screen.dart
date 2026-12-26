@@ -74,6 +74,7 @@ class _HomeScreenState extends State<HomeScreen>
   bool _sessionKickHandling = false;
   String _appVersionName = AppUpdater.fallbackVersionName;
   int _appVersionCode = AppUpdater.fallbackVersionCode;
+  String _appArch = '';
   String? _bannerError;
   int _versionTapCount = 0;
   bool _debugUnlocked = false;
@@ -198,6 +199,7 @@ class _HomeScreenState extends State<HomeScreen>
     final appInfo = await AppUpdater.getAppInfo();
     _appVersionName = appInfo.versionName;
     _appVersionCode = appInfo.versionCode;
+    _appArch = appInfo.arch;
 
     final savedToken = prefs.getString('sb_jwt_token');
     _api = SwiftBirdApiClient(endpoints: [_apiBaseUrl], token: savedToken);
@@ -2490,7 +2492,7 @@ class _HomeScreenState extends State<HomeScreen>
 
   Future<void> _checkAndPromptUpdate({bool silent = false}) async {
     try {
-      final rel = await _api.checkLatestRelease(_platform, _appVersionCode);
+      final rel = await _api.checkLatestRelease(_platform, _appVersionCode, arch: _appArch);
       final hasUpdate = (rel['has_update'] as bool?) ?? false;
       final releaseMap = rel['release'] as Map<String, dynamic>?;
       if (!hasUpdate || releaseMap == null) {
@@ -2512,6 +2514,12 @@ class _HomeScreenState extends State<HomeScreen>
     final sha256 = (release['sha256'] as String?) ?? '';
     final changelog = (release['changelog'] as String?) ?? '';
     final totalBytes = (release['file_size_bytes'] as num?)?.toInt() ?? 0;
+    final releaseArch = ((release['arch'] as String?) ?? '').trim().toLowerCase();
+    final macArchLabel = _platform == 'macos'
+        ? (releaseArch == 'arm64'
+            ? 'Apple Silicon (arm64)'
+            : (releaseArch == 'x64' || releaseArch == 'x86_64' ? 'Intel (x64)' : ''))
+        : '';
 
     var downloading = false;
     var stage = '';
@@ -2629,6 +2637,16 @@ class _HomeScreenState extends State<HomeScreen>
                             '${(totalBytes / (1024 * 1024)).toStringAsFixed(1)} MB',
                             style: TextStyle(fontSize: 12, color: cs.onSurface.withValues(alpha: 0.6)),
                           ),
+                        if (macArchLabel.isNotEmpty) ...[
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              macArchLabel,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 11.5, color: cs.onSurface.withValues(alpha: 0.65)),
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                     if (changelog.trim().isNotEmpty) ...[

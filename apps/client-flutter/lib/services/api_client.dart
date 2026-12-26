@@ -445,8 +445,14 @@ class SwiftBirdApiClient {
     return _request('GET', '/api/v1/failover-manifest');
   }
 
-  Future<Map<String, dynamic>> checkLatestRelease(String platform, int currentCode) async {
-    return _request('GET', '/api/v1/releases/latest?platform=$platform&current_code=$currentCode');
+  Future<Map<String, dynamic>> checkLatestRelease(
+    String platform,
+    int currentCode, {
+    String arch = '',
+  }) async {
+    final cleanArch = arch.trim();
+    final archQuery = cleanArch.isEmpty ? '' : '&arch=${Uri.encodeQueryComponent(cleanArch)}';
+    return _request('GET', '/api/v1/releases/latest?platform=$platform&current_code=$currentCode$archQuery');
   }
 
   Future<List<AnnouncementItem>> listAnnouncements() async {

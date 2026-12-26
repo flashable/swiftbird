@@ -159,17 +159,73 @@ func (s *Server) handleListPublicAnnouncements(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"announcements": anns})
 }
 
+func normalizeReleaseArch(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "arm64", "aarch64", "apple", "apple-silicon", "m1", "m2", "m3", "m4":
+		return "arm64"
+	case "x64", "x86_64", "amd64", "intel":
+		return "x64"
+	case "universal":
+		return "universal"
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
+
+func releaseArchCandidates(norm string) []string {
+	switch norm {
+	case "arm64":
+		return []string{"arm64", "aarch64", "apple"}
+	case "x64":
+		return []string{"x64", "x86_64", "amd64", "intel"}
+	case "universal":
+		return []string{"universal"}
+	default:
+		if norm == "" {
+			return nil
+		}
+		return []string{norm}
+	}
+}
+
+// unpublishSiblingReleases keeps only one live release per platform, except macOS
+// which keeps one live release per CPU architecture (arm64 and x64) simultaneously.
+func (s *Server) unpublishSiblingReleases(rel model.AppRelease) {
+	if !rel.Published {
+		return
+	}
+	if rel.Platform == "macos" {
+		norm := normalizeReleaseArch(rel.Arch)
+		if norm == "arm64" || norm == "x64" {
+			cands := releaseArchCandidates(norm)
+			_ = s.db.Model(&model.AppRelease{}).
+				Where("platform = ? AND id <> ? AND published = ? AND (LOWER(arch) IN ? OR LOWER(arch) = 'universal')", rel.Platform, rel.ID, true, cands).
+				Update("published", false).Error
+			return
+		}
+	}
+	_ = s.db.Model(&model.AppRelease{}).
+		Where("platform = ? AND id <> ? AND published = ?", rel.Platform, rel.ID, true).
+		Update("published", false).Error
+}
+
 func (s *Server) handleLatestRelease(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	platform := strings.ToLower(strings.TrimSpace(c.Query("platform")))
+	arch := normalizeReleaseArch(c.Query("arch"))
 	if platform == "" {
-		// Return latest published release for each of the 5 platforms
+		// Return latest published release for each of the 5 platforms (canonical arm64 preferred on macOS).
 		platforms := []string{"windows", "macos", "android", "ios", "harmony"}
 		out := make([]model.AppRelease, 0, len(platforms))
 		for _, p := range platforms {
 			var rel model.AppRelease
-			if err := s.db.Where("platform = ? AND published = ?", p, true).
-				Order("version_code desc, id desc").First(&rel).Error; err == nil {
+			q := s.db.Where("platform = ? AND published = ?", p, true)
+			if p == "macos" {
+				q = q.Order("version_code desc, CASE WHEN LOWER(arch) IN ('arm64','aarch64','apple') THEN 0 WHEN LOWER(arch) = 'universal' THEN 1 ELSE 2 END, id desc")
+			} else {
+				q = q.Order("version_code desc, id desc")
+			}
+			if err := q.First(&rel).Error; err == nil {
 				out = append(out, rel)
 			}
 		}
@@ -178,10 +234,37 @@ func (s *Server) handleLatestRelease(c *gin.Context) {
 	}
 
 	var rel model.AppRelease
-	if err := s.db.Where("platform = ? AND published = ?", platform, true).
-		Order("version_code desc, id desc").First(&rel).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "no published release for platform"})
-		return
+	found := false
+	if arch != "" {
+		if cands := releaseArchCandidates(arch); len(cands) > 0 {
+			if err := s.db.Where("platform = ? AND published = ? AND LOWER(arch) IN ?", platform, true, cands).
+				Order("version_code desc, id desc").First(&rel).Error; err == nil {
+				found = true
+			}
+		}
+		if !found {
+			if err := s.db.Where("platform = ? AND published = ? AND LOWER(arch) = ?", platform, true, "universal").
+				Order("version_code desc, id desc").First(&rel).Error; err == nil {
+				found = true
+			}
+		}
+		// Never silently serve the wrong macOS CPU binary (e.g. arm64 DMG to an Intel Mac).
+		if !found && platform == "macos" && (arch == "arm64" || arch == "x64") {
+			c.JSON(http.StatusNotFound, gin.H{"error": "no published macos release for arch: " + arch})
+			return
+		}
+	}
+	if !found {
+		q := s.db.Where("platform = ? AND published = ?", platform, true)
+		if platform == "macos" {
+			q = q.Order("version_code desc, CASE WHEN LOWER(arch) IN ('arm64','aarch64','apple') THEN 0 WHEN LOWER(arch) = 'universal' THEN 1 ELSE 2 END, id desc")
+		} else {
+			q = q.Order("version_code desc, id desc")
+		}
+		if err := q.First(&rel).Error; err != nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": "no published release for platform"})
+			return
+		}
 	}
 	curCode, _ := strconv.Atoi(c.Query("current_code"))
 	c.JSON(http.StatusOK, gin.H{
@@ -552,11 +635,7 @@ func (s *Server) handleAdminCreateRelease(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	// Guarantee only ONE live release per platform is shown on the official website
-	if req.Published {
-		_ = s.db.Model(&model.AppRelease{}).
-			Where("platform = ? AND id <> ? AND published = ?", req.Platform, req.ID, true).
-			Update("published", false).Error
-	}
+	// Guarantee only ONE live release per platform (or per CPU arch on macOS).
+	s.unpublishSiblingReleases(req)
 	c.JSON(http.StatusCreated, gin.H{"release": req})
 }
