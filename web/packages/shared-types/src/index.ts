@@ -604,6 +604,22 @@ export interface AnalyticsRecommendation {
   payload?: Record<string, unknown>;
 }
 
+export interface UserLocationItem {
+  key: string;
+  country_code: string;
+  country_name: string;
+  city: string;
+  lat: number;
+  lon: number;
+  device_count: number;
+  online_count: number;
+  user_count: number;
+  connected_nodes?: string[];
+  platforms?: string[];
+  sample_ip?: string;
+  last_active_at: string;
+}
+
 export interface AdminAnalytics {
   range_days: number;
   tz_offset_min: number;
@@ -611,6 +627,7 @@ export interface AdminAnalytics {
   users: UserAnalytics;
   nodes: NodeAnalyticsItem[];
   regions: RegionAnalyticsItem[];
+  user_locations?: UserLocationItem[];
   hourly_profile: HourlyTrafficProfile;
   commerce: CommerceAnalytics;
   recommendations: AnalyticsRecommendation[];

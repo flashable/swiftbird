@@ -489,6 +489,7 @@ export function DashboardTab({
             <WorldNodeMap
               regions={analyticsRegions}
               nodes={analyticsNodes}
+              userLocations={analytics?.user_locations || []}
               onQuickEditNode={(n) => openNodeQuickEdit(n)}
               formatBytes={formatBytes}
             />

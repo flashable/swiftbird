@@ -1,11 +1,16 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
+	"net"
+	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -337,6 +342,317 @@ type AnalyticsRecommendation struct {
 	Payload     map[string]any `json:"payload,omitempty"`
 }
 
+type UserLocationItem struct {
+	Key            string   `json:"key"`
+	CountryCode    string   `json:"country_code"`
+	CountryName    string   `json:"country_name"`
+	City           string   `json:"city"`
+	Lat            float64  `json:"lat"`
+	Lon            float64  `json:"lon"`
+	DeviceCount    int      `json:"device_count"`
+	OnlineCount    int      `json:"online_count"`
+	UserCount      int      `json:"user_count"`
+	ConnectedNodes []string `json:"connected_nodes,omitempty"`
+	Platforms      []string `json:"platforms,omitempty"`
+	SampleIP       string   `json:"sample_ip,omitempty"`
+	LastActiveAt   string   `json:"last_active_at"`
+}
+
+type geoIPResult struct {
+	OK          bool
+	CountryCode string
+	CountryName string
+	City        string
+	Lat         float64
+	Lon         float64
+	ExpiresAt   time.Time
+}
+
+var (
+	geoIPMu    sync.RWMutex
+	geoIPCache = map[string]geoIPResult{}
+	geoIPHTTP  = &http.Client{Timeout: 2500 * time.Millisecond}
+)
+
+func isPublicRoutableIP(raw string) bool {
+	ip := net.ParseIP(strings.TrimSpace(raw))
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+		return false
+	}
+	return true
+}
+
+func maskIP(raw string) string {
+	ip := net.ParseIP(strings.TrimSpace(raw))
+	if ip == nil {
+		return ""
+	}
+	if v4 := ip.To4(); v4 != nil {
+		return fmt.Sprintf("%d.%d.*.*", v4[0], v4[1])
+	}
+	parts := strings.Split(ip.String(), ":")
+	if len(parts) >= 2 {
+		return parts[0] + ":" + parts[1] + "::*"
+	}
+	return ""
+}
+
+func lookupIPGeos(ctx context.Context, ips []string) map[string]geoIPResult {
+	now := time.Now().UTC()
+	out := make(map[string]geoIPResult, len(ips))
+	var missing []string
+	seen := make(map[string]struct{}, len(ips))
+	geoIPMu.RLock()
+	for _, raw := range ips {
+		ip := strings.TrimSpace(raw)
+		if !isPublicRoutableIP(ip) {
+			continue
+		}
+		if _, dup := seen[ip]; dup {
+			continue
+		}
+		seen[ip] = struct{}{}
+		if cached, ok := geoIPCache[ip]; ok && cached.ExpiresAt.After(now) {
+			if cached.OK {
+				out[ip] = cached
+			}
+			continue
+		}
+		missing = append(missing, ip)
+	}
+	geoIPMu.RUnlock()
+
+	if len(missing) == 0 {
+		return out
+	}
+
+	// Query up to 100 unique IPs per batch via ip-api.com (non-blocking 2.5s timeout).
+	for i := 0; i < len(missing); i += 100 {
+		end := i + 100
+		if end > len(missing) {
+			end = len(missing)
+		}
+		chunk := missing[i:end]
+		bodyBytes, err := json.Marshal(chunk)
+		if err != nil {
+			continue
+		}
+		reqCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, "http://ip-api.com/batch?lang=zh-CN&fields=status,country,countryCode,regionName,city,lat,lon,query", bytes.NewReader(bodyBytes))
+		if err != nil {
+			cancel()
+			continue
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := geoIPHTTP.Do(req)
+		if err != nil {
+			cancel()
+			geoIPMu.Lock()
+			for _, ip := range chunk {
+				geoIPCache[ip] = geoIPResult{OK: false, ExpiresAt: now.Add(15 * time.Minute)}
+			}
+			geoIPMu.Unlock()
+			continue
+		}
+		var rows []struct {
+			Status      string  `json:"status"`
+			Country     string  `json:"country"`
+			CountryCode string  `json:"countryCode"`
+			RegionName  string  `json:"regionName"`
+			City        string  `json:"city"`
+			Lat         float64 `json:"lat"`
+			Lon         float64 `json:"lon"`
+			Query       string  `json:"query"`
+		}
+		decodeErr := json.NewDecoder(resp.Body).Decode(&rows)
+		_ = resp.Body.Close()
+		cancel()
+		if decodeErr != nil || resp.StatusCode != http.StatusOK {
+			geoIPMu.Lock()
+			for _, ip := range chunk {
+				geoIPCache[ip] = geoIPResult{OK: false, ExpiresAt: now.Add(15 * time.Minute)}
+			}
+			geoIPMu.Unlock()
+			continue
+		}
+		geoIPMu.Lock()
+		for _, r := range rows {
+			ip := strings.TrimSpace(r.Query)
+			if ip == "" {
+				continue
+			}
+			if r.Status == "success" && (r.Lat != 0 || r.Lon != 0) {
+				city := strings.TrimSpace(r.City)
+				if city == "" {
+					city = strings.TrimSpace(r.RegionName)
+				}
+				country := strings.TrimSpace(r.Country)
+				if country == "" {
+					country = lookupCountryGeo(r.CountryCode).NameZH
+				}
+				res := geoIPResult{
+					OK:          true,
+					CountryCode: strings.ToUpper(strings.TrimSpace(r.CountryCode)),
+					CountryName: country,
+					City:        city,
+					Lat:         r.Lat,
+					Lon:         r.Lon,
+					ExpiresAt:   now.Add(24 * time.Hour),
+				}
+				geoIPCache[ip] = res
+				out[ip] = res
+			} else {
+				geoIPCache[ip] = geoIPResult{OK: false, ExpiresAt: now.Add(30 * time.Minute)}
+			}
+		}
+		geoIPMu.Unlock()
+	}
+	return out
+}
+
+func buildUserLocations(ctx context.Context, devices []model.UserDevice, sessions []store.OnlineSession, cutoff time.Time) []UserLocationItem {
+	type devRec struct {
+		userID     uint
+		deviceUID  string
+		platform   string
+		ip         string
+		online     bool
+		nodeUID    string
+		lastActive time.Time
+	}
+	byDevice := make(map[string]*devRec)
+	var ips []string
+	for _, d := range devices {
+		if d.Revoked {
+			continue
+		}
+		ip := strings.TrimSpace(d.LastIP)
+		if !isPublicRoutableIP(ip) || d.LastActiveAt.Before(cutoff) {
+			continue
+		}
+		key := fmt.Sprintf("%d:%s", d.UserID, d.DeviceUID)
+		byDevice[key] = &devRec{
+			userID:     d.UserID,
+			deviceUID:  d.DeviceUID,
+			platform:   strings.ToLower(strings.TrimSpace(d.Platform)),
+			ip:         ip,
+			lastActive: d.LastActiveAt,
+		}
+		ips = append(ips, ip)
+	}
+	for _, s := range sessions {
+		ip := strings.TrimSpace(s.ClientIP)
+		key := fmt.Sprintf("%d:%s", s.UserID, s.DeviceUID)
+		if rec, ok := byDevice[key]; ok {
+			rec.online = true
+			rec.nodeUID = s.NodeUID
+			if isPublicRoutableIP(ip) {
+				rec.ip = ip
+				ips = append(ips, ip)
+			}
+			if s.ConnectedAt.After(rec.lastActive) {
+				rec.lastActive = s.ConnectedAt
+			}
+		} else if isPublicRoutableIP(ip) {
+			byDevice[key] = &devRec{
+				userID:     s.UserID,
+				deviceUID:  s.DeviceUID,
+				platform:   strings.ToLower(strings.TrimSpace(s.Platform)),
+				ip:         ip,
+				online:     true,
+				nodeUID:    s.NodeUID,
+				lastActive: s.ConnectedAt,
+			}
+			ips = append(ips, ip)
+		}
+	}
+	if len(ips) == 0 {
+		return []UserLocationItem{}
+	}
+
+	geoMap := lookupIPGeos(ctx, ips)
+	type agg struct {
+		item      UserLocationItem
+		users     map[uint]struct{}
+		platforms map[string]struct{}
+		nodes     map[string]struct{}
+		latest    time.Time
+	}
+	groups := make(map[string]*agg)
+	for _, rec := range byDevice {
+		geo, ok := geoMap[rec.ip]
+		if !ok {
+			continue
+		}
+		cityLabel := geo.City
+		if cityLabel == "" {
+			cityLabel = geo.CountryName
+		}
+		gKey := geo.CountryCode + "|" + cityLabel
+		a, exists := groups[gKey]
+		if !exists {
+			a = &agg{
+				item: UserLocationItem{
+					Key:         gKey,
+					CountryCode: geo.CountryCode,
+					CountryName: geo.CountryName,
+					City:        cityLabel,
+					Lat:         geo.Lat,
+					Lon:         geo.Lon,
+					SampleIP:    maskIP(rec.ip),
+				},
+				users:     make(map[uint]struct{}),
+				platforms: make(map[string]struct{}),
+				nodes:     make(map[string]struct{}),
+			}
+			groups[gKey] = a
+		}
+		a.item.DeviceCount++
+		if rec.online {
+			a.item.OnlineCount++
+		}
+		a.users[rec.userID] = struct{}{}
+		if rec.platform != "" {
+			a.platforms[rec.platform] = struct{}{}
+		}
+		if rec.nodeUID != "" {
+			a.nodes[rec.nodeUID] = struct{}{}
+		}
+		if rec.lastActive.After(a.latest) {
+			a.latest = rec.lastActive
+			a.item.LastActiveAt = rec.lastActive.UTC().Format(time.RFC3339)
+			a.item.SampleIP = maskIP(rec.ip)
+		}
+	}
+
+	result := make([]UserLocationItem, 0, len(groups))
+	for _, a := range groups {
+		a.item.UserCount = len(a.users)
+		for p := range a.platforms {
+			a.item.Platforms = append(a.item.Platforms, p)
+		}
+		sort.Strings(a.item.Platforms)
+		for n := range a.nodes {
+			a.item.ConnectedNodes = append(a.item.ConnectedNodes, n)
+		}
+		sort.Strings(a.item.ConnectedNodes)
+		result = append(result, a.item)
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].OnlineCount != result[j].OnlineCount {
+			return result[i].OnlineCount > result[j].OnlineCount
+		}
+		if result[i].DeviceCount != result[j].DeviceCount {
+			return result[i].DeviceCount > result[j].DeviceCount
+		}
+		return result[i].LastActiveAt > result[j].LastActiveAt
+	})
+	return result
+}
+
 type AdminAnalytics struct {
 	RangeDays       int                       `json:"range_days"`
 	TZOffsetMin     int                       `json:"tz_offset_min"`
@@ -344,6 +660,7 @@ type AdminAnalytics struct {
 	Users           UserAnalytics             `json:"users"`
 	Nodes           []NodeAnalyticsItem       `json:"nodes"`
 	Regions         []RegionAnalyticsItem     `json:"regions"`
+	UserLocations   []UserLocationItem        `json:"user_locations"`
 	HourlyProfile   HourlyTrafficProfile      `json:"hourly_profile"`
 	Commerce        CommerceAnalytics         `json:"commerce"`
 	Recommendations []AnalyticsRecommendation `json:"recommendations"`
@@ -785,7 +1102,11 @@ func (s *AnalyticsService) GetAnalytics(ctx context.Context, rangeDays int, tzOf
 		return regions[i].NodeCount > regions[j].NodeCount
 	})
 
-	// 4. Decision recommendations
+	// 4. Real user location clusters (live online sessions + recent devices)
+	userCutoff := nowUTC.AddDate(0, 0, -maxInt(rangeDays, 30))
+	userLocations := buildUserLocations(ctx, devices, onlineSessions, userCutoff)
+
+	// 5. Decision recommendations
 	recs := buildRecommendations(rangeDays, &ua, nodeItems, &profile, &ca, len(providers))
 
 	return &AdminAnalytics{
@@ -795,6 +1116,7 @@ func (s *AnalyticsService) GetAnalytics(ctx context.Context, rangeDays int, tzOf
 		Users:           ua,
 		Nodes:           nodeItems,
 		Regions:         regions,
+		UserLocations:   userLocations,
 		HourlyProfile:   profile,
 		Commerce:        ca,
 		Recommendations: recs,

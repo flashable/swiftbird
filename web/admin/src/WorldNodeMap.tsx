@@ -1,12 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import { SlidersHorizontal } from 'lucide-react';
-import type { NodeAnalyticsItem, RegionAnalyticsItem } from '@swiftbird/shared-types';
+import type { NodeAnalyticsItem, RegionAnalyticsItem, UserLocationItem } from '@swiftbird/shared-types';
 import { EmptyState } from './EmptyState';
 import { nodeStatusMeta } from './uiHelpers';
 
 interface Props {
   regions: RegionAnalyticsItem[];
   nodes: NodeAnalyticsItem[];
+  userLocations?: UserLocationItem[];
   onQuickEditNode: (node: NodeAnalyticsItem) => void;
   formatBytes: (bytes: number) => string;
 }
@@ -123,10 +124,29 @@ function statusColor(status: string): string {
   }
 }
 
-export function WorldNodeMap({ regions, nodes, onQuickEditNode, formatBytes }: Props) {
+export function WorldNodeMap({ regions, nodes, userLocations = [], onQuickEditNode, formatBytes }: Props) {
   const [metric, setMetric] = useState<MapMetric>('nodes');
+  const [showUsers, setShowUsers] = useState<boolean>(true);
   const [selectedCode, setSelectedCode] = useState<string | null>(null);
   const [hoverCode, setHoverCode] = useState<string | null>(null);
+  const [selectedUserKey, setSelectedUserKey] = useState<string | null>(null);
+  const [hoverUserKey, setHoverUserKey] = useState<string | null>(null);
+
+  const nodeByUid = useMemo(() => {
+    const m = new Map<string, NodeAnalyticsItem>();
+    for (const n of nodes) m.set(n.node_uid, n);
+    return m;
+  }, [nodes]);
+
+  const totalUserDevices = useMemo(
+    () => userLocations.reduce((acc, u) => acc + u.device_count, 0),
+    [userLocations],
+  );
+  const activeUserKey = hoverUserKey || selectedUserKey;
+  const activeUserLoc = useMemo(
+    () => (activeUserKey ? userLocations.find((u) => u.key === activeUserKey) || null : null),
+    [userLocations, activeUserKey],
+  );
 
   const maxTraffic = useMemo(() => {
     return Math.max(1, ...regions.map((r) => r.range_traffic_bytes || r.monthly_traffic_used_bytes || 0));
@@ -194,6 +214,14 @@ export function WorldNodeMap({ regions, nodes, onQuickEditNode, formatBytes }: P
             onClick={() => setMetric('latency')}
           >
             延迟
+          </button>
+          <button
+            type="button"
+            className={`chip ${showUsers ? 'active' : ''}`}
+            style={{ padding: '2px 9px', fontSize: 11.5, borderColor: showUsers ? '#e879f9' : undefined, color: showUsers ? '#f5d0fe' : undefined }}
+            onClick={() => setShowUsers((v) => !v)}
+          >
+            用户 ({totalUserDevices})
           </button>
         </div>
       </div>
@@ -269,7 +297,10 @@ export function WorldNodeMap({ regions, nodes, onQuickEditNode, formatBytes }: P
                 style={{ cursor: 'pointer' }}
                 onMouseEnter={() => setHoverCode(r.country_code)}
                 onMouseLeave={() => setHoverCode(null)}
-                onClick={() => setSelectedCode(r.country_code)}
+                onClick={() => {
+                  setSelectedUserKey(null);
+                  setSelectedCode(r.country_code);
+                }}
               >
                 {/* Generous invisible hit area so compact markers stay easy to hover/click */}
                 <circle cx={cx} cy={cy} r={Math.max(12, rad + 6)} fill="transparent" />
@@ -294,6 +325,74 @@ export function WorldNodeMap({ regions, nodes, onQuickEditNode, formatBytes }: P
               </g>
             );
           })}
+          {/* Online user → node connection arcs */}
+          {showUsers &&
+            userLocations.flatMap((u) => {
+              if (!u.connected_nodes || u.connected_nodes.length === 0) return [];
+              const [ux, uy] = project(u.lon, u.lat);
+              return u.connected_nodes.map((uid) => {
+                const targetNode = nodeByUid.get(uid);
+                if (!targetNode) return null;
+                const [nx, ny] = project(targetNode.lon, targetNode.lat);
+                const mx = (ux + nx) / 2;
+                const my = Math.min(uy, ny) - Math.min(80, Math.abs(nx - ux) * 0.18 + 20);
+                return (
+                  <path
+                    key={`arc-${u.key}-${uid}`}
+                    d={`M${ux},${uy} Q${mx},${my} ${nx},${ny}`}
+                    fill="none"
+                    stroke="#e879f9"
+                    strokeWidth={1.3}
+                    strokeDasharray="4 4"
+                    opacity={0.55}
+                    style={{ pointerEvents: 'none' }}
+                  />
+                );
+              });
+            })}
+
+          {/* Real user location markers (online magenta / recent violet) */}
+          {showUsers &&
+            userLocations.map((u) => {
+              const [ux, uy] = project(u.lon, u.lat);
+              const isOnline = u.online_count > 0;
+              const col = isOnline ? '#e879f9' : '#a78bfa';
+              const isSel = activeUserKey === u.key;
+              const size = Math.min(7, 4 + Math.sqrt(u.device_count) * 1.1);
+              return (
+                <g
+                  key={`user-${u.key}`}
+                  style={{ cursor: 'pointer' }}
+                  onMouseEnter={() => setHoverUserKey(u.key)}
+                  onMouseLeave={() => setHoverUserKey(null)}
+                  onClick={() => {
+                    setSelectedUserKey(u.key);
+                  }}
+                >
+                  <circle cx={ux} cy={uy} r={12} fill="transparent" />
+                  {isOnline && (
+                    <circle cx={ux} cy={uy} r={size + 4.5} fill={col} opacity={0.22} className="map-pulse" />
+                  )}
+                  <polygon
+                    points={`${ux},${uy - size} ${ux + size},${uy} ${ux},${uy + size} ${ux - size},${uy}`}
+                    fill={col}
+                    stroke={isSel ? '#ffffff' : '#070d18'}
+                    strokeWidth={isSel ? 1.6 : 1.1}
+                  />
+                  <text
+                    x={ux}
+                    y={uy + size + 11}
+                    textAnchor="middle"
+                    fontSize={9.5}
+                    fontWeight={isSel ? 700 : 500}
+                    fill={isSel ? '#ffffff' : '#e9d5ff'}
+                    style={{ paintOrder: 'stroke', stroke: '#070d18', strokeWidth: 2.5, pointerEvents: 'none' }}
+                  >
+                    {u.city} ({u.device_count})
+                  </text>
+                </g>
+              );
+            })}
         </svg>
 
         <div className="map-legend">
@@ -312,11 +411,44 @@ export function WorldNodeMap({ regions, nodes, onQuickEditNode, formatBytes }: P
               <span><i style={{ background: '#ef4444' }} /> 离线</span>
             </>
           )}
+          {showUsers && (
+            <>
+              <span><i style={{ background: '#e879f9', transform: 'rotate(45deg)', borderRadius: 1 }} /> 在线用户</span>
+              <span><i style={{ background: '#a78bfa', transform: 'rotate(45deg)', borderRadius: 1 }} /> 近期用户</span>
+            </>
+          )}
         </div>
       </div>
 
-      {/* Selected region summary strip */}
-      {activeRegion ? (
+      {/* Selected user location or region summary strip */}
+      {showUsers && activeUserLoc ? (
+        <div className="map-detail-bar">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+            <div style={{ fontSize: 12.5, color: 'var(--muted)', display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+              <strong style={{ color: '#f5d0fe', fontSize: 13 }}>
+                用户位置 · {activeUserLoc.country_name} {activeUserLoc.city}
+              </strong>
+              <span>在线 {activeUserLoc.online_count} / 设备 {activeUserLoc.device_count}</span>
+              <span>账号 {activeUserLoc.user_count}</span>
+              {activeUserLoc.platforms && activeUserLoc.platforms.length > 0 && (
+                <span>端：{activeUserLoc.platforms.join(' / ')}</span>
+              )}
+              {activeUserLoc.sample_ip && <span className="mono">{activeUserLoc.sample_ip}</span>}
+              {activeUserLoc.connected_nodes && activeUserLoc.connected_nodes.length > 0 && (
+                <span>连接节点：{activeUserLoc.connected_nodes.join(', ')}</span>
+              )}
+            </div>
+            <button
+              type="button"
+              className="chip"
+              style={{ padding: '2px 8px', fontSize: 11.5 }}
+              onClick={() => setSelectedUserKey(null)}
+            >
+              返回节点详情
+            </button>
+          </div>
+        </div>
+      ) : activeRegion ? (
         <div className="map-detail-bar">
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
             <div style={{ fontSize: 12.5, color: 'var(--muted)', display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
