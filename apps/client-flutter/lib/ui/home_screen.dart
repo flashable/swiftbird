@@ -60,6 +60,12 @@ class _HomeScreenState extends State<HomeScreen>
   double _upBytesPerSec = 0;
   int _lastTunRxBytes = 0;
   int _lastTunTxBytes = 0;
+  bool _vpnSpeedSupported = false;
+  final ValueNotifier<int> _liveStatsTick = ValueNotifier<int>(0);
+  final Map<String, int?> _nodeLatencyMs = {};
+  final Set<String> _probingNodeUids = {};
+  bool _nodeRefreshInProgress = false;
+  DateTime? _lastNodesRefreshAt;
 
   bool _initializing = true;
   bool _emailCodeEnabled = false;
@@ -118,6 +124,7 @@ class _HomeScreenState extends State<HomeScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _pulseCtrl.dispose();
+    _liveStatsTick.dispose();
     _tickTimer?.cancel();
     _heartbeatTimer?.cancel();
     _healthProbeTimer?.cancel();
@@ -448,11 +455,18 @@ class _HomeScreenState extends State<HomeScreen>
           _connectedSeconds = 0;
           _downBytesPerSec = 0;
           _upBytesPerSec = 0;
+          _lastTunRxBytes = 0;
+          _lastTunTxBytes = 0;
+          _vpnSpeedSupported = false;
           _user = null;
           _onlineSessions = [];
           _nodes = [];
           _selectedNode = null;
+          _nodeLatencyMs.clear();
+          _probingNodeUids.clear();
+          _lastNodesRefreshAt = null;
         });
+        _liveStatsTick.value++;
         _showSnack(msg.isNotEmpty ? msg : '该账号已在其他设备登录，当前设备已下线');
         _showAccountSheet();
       }
@@ -482,7 +496,9 @@ class _HomeScreenState extends State<HomeScreen>
         _upBytesPerSec = 0;
         _lastTunRxBytes = 0;
         _lastTunTxBytes = 0;
+        _vpnSpeedSupported = false;
       });
+      _liveStatsTick.value++;
     }
     try {
       await _refreshCatalog();
@@ -495,7 +511,11 @@ class _HomeScreenState extends State<HomeScreen>
     _healthProbeTimer?.cancel();
     _lastTunRxBytes = 0;
     _lastTunTxBytes = 0;
+    _downBytesPerSec = 0;
+    _upBytesPerSec = 0;
+    _vpnSpeedSupported = false;
     _poorNetworkStrikes = 0;
+    _liveStatsTick.value++;
 
     // Auto-select health monitor: only switches nodes when user chose Auto (_selectedNode == null).
     _healthProbeTimer = Timer.periodic(const Duration(seconds: 25), (_) {
@@ -504,12 +524,16 @@ class _HomeScreenState extends State<HomeScreen>
 
     _tickTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
       if (!mounted || _tunnelState != TunnelState.connected) return;
-      if (_isDesktop) {
-        setState(() => _connectedSeconds++);
-        return;
-      }
       final stats = await _core.getVpnStats();
       if (!mounted || _tunnelState != TunnelState.connected) return;
+      if (!stats.supported) {
+        setState(() {
+          _connectedSeconds++;
+          _vpnSpeedSupported = false;
+        });
+        _liveStatsTick.value++;
+        return;
+      }
       final rxDelta = _lastTunRxBytes > 0 && stats.rxBytes >= _lastTunRxBytes
           ? (stats.rxBytes - _lastTunRxBytes).toDouble()
           : 0.0;
@@ -520,9 +544,11 @@ class _HomeScreenState extends State<HomeScreen>
       _lastTunTxBytes = stats.txBytes;
       setState(() {
         _connectedSeconds++;
+        _vpnSpeedSupported = true;
         _downBytesPerSec = rxDelta;
         _upBytesPerSec = txDelta;
       });
+      _liveStatsTick.value++;
     });
 
     _heartbeatTimer = Timer.periodic(Duration(seconds: max(15, heartbeatSec ~/ 2)), (_) async {
@@ -996,7 +1022,7 @@ class _HomeScreenState extends State<HomeScreen>
                       const SizedBox(height: 16),
 
                       if (isConnected)
-                        if (_isDesktop)
+                        if (_isDesktop && !_vpnSpeedSupported)
                           _metricChip(
                             Icons.verified_user_rounded,
                             _connectedNode != null ? '加密通道运行中 · ${_connectedNode!.name}' : '加密通道运行中',
@@ -1353,60 +1379,126 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
+  Future<void> _probeAllNodes() async {
+    final snapshot = List<PublicNode>.from(_nodes);
+    if (snapshot.isEmpty) return;
+
+    final activeUids = snapshot.map((e) => e.nodeUid).toSet();
+    _nodeLatencyMs.removeWhere((uid, _) => !activeUids.contains(uid));
+    _probingNodeUids
+      ..clear()
+      ..addAll(activeUids);
+    if (mounted) {
+      setState(() {});
+      _liveStatsTick.value++;
+    }
+
+    const concurrency = 6;
+    for (var i = 0; i < snapshot.length; i += concurrency) {
+      final batch = snapshot.sublist(i, min(i + concurrency, snapshot.length));
+      await Future.wait(batch.map((n) async {
+        final rtt = await _tcpProbeNodeMs(n);
+        if (!mounted) return;
+        _nodeLatencyMs[n.nodeUid] = rtt;
+        _probingNodeUids.remove(n.nodeUid);
+        _liveStatsTick.value++;
+      }));
+    }
+    _lastNodesRefreshAt = DateTime.now();
+    if (mounted) {
+      setState(() {});
+      _liveStatsTick.value++;
+    }
+  }
+
+  Future<String?> _refreshNodesAndStatus() async {
+    if (_nodeRefreshInProgress) return null;
+    _nodeRefreshInProgress = true;
+    _liveStatsTick.value++;
+    try {
+      if (_user == null) {
+        await _bootstrapApp();
+      } else {
+        await _refreshCatalog();
+      }
+      if (_nodes.isEmpty) {
+        return _user == null ? '请先登录后查看线路' : '暂无可用线路，请稍后重试';
+      }
+      await _probeAllNodes();
+      return null;
+    } catch (e) {
+      return _friendlyError(e);
+    } finally {
+      _nodeRefreshInProgress = false;
+      if (mounted) {
+        setState(() {});
+        _liveStatsTick.value++;
+      }
+    }
+  }
+
+  String _formatClockTime(DateTime dt) =>
+      '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}:${dt.second.toString().padLeft(2, '0')}';
+
+  Color _latencyColor(int rttMs) {
+    if (rttMs < 120) return const Color(0xFF10B981);
+    if (rttMs < 260) return Colors.amber.shade700;
+    return const Color(0xFFF97316);
+  }
+
   void _showNodePickerSheet() {
     if (_user == null && _bannerError == null && !_initializing) {
       _showSnack('请先登录后查看可用线路');
       _showAccountSheet();
       return;
     }
-    var refreshing = false;
     String? loadError;
 
-    Future<void> triggerRefresh(BuildContext sheetCtx, StateSetter setSheet) async {
-      if (refreshing) return;
-      if (sheetCtx.mounted) {
-        setSheet(() {
-          refreshing = true;
-          loadError = null;
-        });
-      }
-      try {
-        if (_user == null) {
-          await _bootstrapApp();
-        } else {
-          await _refreshCatalog();
-        }
-        if (_nodes.isEmpty) {
-          loadError = _user == null ? '请先登录后查看线路' : '暂无可用线路，请稍后重试';
-        }
-      } catch (e) {
-        loadError = _friendlyError(e);
-      } finally {
-        refreshing = false;
-        if (sheetCtx.mounted) setSheet(() {});
-      }
+    Future<void> triggerRefresh() async {
+      loadError = await _refreshNodesAndStatus();
+      _liveStatsTick.value++;
     }
 
     var autoTriggered = false;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheet) {
-          if (!autoTriggered && _nodes.isEmpty && !refreshing) {
-            autoTriggered = true;
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (ctx.mounted) triggerRefresh(ctx, setSheet);
-            });
+      builder: (ctx) => ValueListenableBuilder<int>(
+        valueListenable: _liveStatsTick,
+        builder: (ctx, _, _) {
+          final isRefreshing = _nodeRefreshInProgress;
+          if (!autoTriggered && !isRefreshing) {
+            final stale = _lastNodesRefreshAt == null ||
+                DateTime.now().difference(_lastNodesRefreshAt!) > const Duration(seconds: 30);
+            if (_nodes.isEmpty || stale || _nodeLatencyMs.isEmpty) {
+              autoTriggered = true;
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (ctx.mounted) triggerRefresh();
+              });
+            } else {
+              autoTriggered = true;
+            }
           }
           final cs = Theme.of(ctx).colorScheme;
           final tileBorder = widget.isDark ? const Color(0xFF24344E) : const Color(0xFFDCE5F0);
           final tileBg = widget.isDark ? const Color(0xFF142036) : const Color(0xFFF8FAFC);
+          final isConnected = _tunnelState == TunnelState.connected;
+          final reachableCount = _nodes.where((n) => _nodeLatencyMs[n.nodeUid] != null).length;
+          final probedCount = _nodes.where((n) => _nodeLatencyMs.containsKey(n.nodeUid)).length;
+          final statusLine = _nodes.isEmpty
+              ? '正在获取可用线路'
+              : isRefreshing
+                  ? '正在刷新节点状态与测速...'
+                  : _lastNodesRefreshAt != null
+                      ? '可达 $reachableCount/${_nodes.length} · ${_formatClockTime(_lastNodesRefreshAt!)} 刷新'
+                      : probedCount > 0
+                          ? '已测速 $probedCount/${_nodes.length} 条节点'
+                          : '共 ${_nodes.length} 条可用节点，点击右上角刷新测速';
           return SafeArea(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(18, 2, 18, 18),
               child: SizedBox(
-                height: 410,
+                height: 460,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -1414,21 +1506,81 @@ class _HomeScreenState extends State<HomeScreen>
                       ctx,
                       icon: Icons.public_rounded,
                       title: '选择加速地区',
-                      subtitle: _nodes.isEmpty ? '正在获取可用线路' : '共 ${_nodes.length} 条可用节点，自动优选低延迟',
-                      trailing: IconButton(
-                        tooltip: '刷新线路',
-                        visualDensity: VisualDensity.compact,
-                        onPressed: refreshing ? null : () => triggerRefresh(ctx, setSheet),
-                        icon: refreshing
-                            ? const SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(strokeWidth: 2),
+                      subtitle: _nodes.isEmpty ? '正在获取可用线路' : '共 ${_nodes.length} 条节点，展示实时网速与状态',
+                      trailing: TextButton.icon(
+                        onPressed: isRefreshing ? null : triggerRefresh,
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          backgroundColor: cs.primary.withValues(alpha: widget.isDark ? 0.16 : 0.1),
+                          foregroundColor: cs.primary,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                        icon: isRefreshing
+                            ? SizedBox(
+                                width: 13,
+                                height: 13,
+                                child: CircularProgressIndicator(strokeWidth: 2, color: cs.primary),
                               )
-                            : const Icon(Icons.refresh_rounded, size: 19),
+                            : const Icon(Icons.refresh_rounded, size: 15),
+                        label: Text(
+                          isRefreshing ? '刷新中' : '刷新状态',
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                        ),
                       ),
                     ),
-                    const SizedBox(height: 14),
+                    if (isConnected) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF10B981).withValues(alpha: widget.isDark ? 0.14 : 0.09),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: const Color(0xFF10B981).withValues(alpha: 0.35),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.speed_rounded, size: 15, color: Color(0xFF10B981)),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                _connectedNode != null ? '当前：${_connectedNode!.name}' : '当前通道',
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                            if (_vpnSpeedSupported || !_isDesktop) ...[
+                              Text(
+                                '↓ ${_formatSpeed(_downBytesPerSec)}',
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFF10B981),
+                                  fontFeatures: [FontFeature.tabularFigures()],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                '↑ ${_formatSpeed(_upBytesPerSec)}',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: widget.isDark ? const Color(0xFF00D1FF) : const Color(0xFF0284C7),
+                                  fontFeatures: const [FontFeature.tabularFigures()],
+                                ),
+                              ),
+                            ] else
+                              const Text(
+                                '加密通道运行中',
+                                style: TextStyle(fontSize: 11.5, color: Color(0xFF10B981), fontWeight: FontWeight.w600),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
                     InkWell(
                       borderRadius: BorderRadius.circular(14),
                       onTap: () {
@@ -1476,11 +1628,29 @@ class _HomeScreenState extends State<HomeScreen>
                         ),
                       ),
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 8),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 2),
+                      child: Row(
+                        children: [
+                          Icon(
+                            isRefreshing ? Icons.sync_rounded : Icons.schedule_rounded,
+                            size: 13,
+                            color: cs.onSurface.withValues(alpha: 0.5),
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            statusLine,
+                            style: TextStyle(fontSize: 11, color: cs.onSurface.withValues(alpha: 0.54)),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 8),
                     Expanded(
                       child: _nodes.isEmpty
                           ? Center(
-                              child: refreshing
+                              child: isRefreshing
                                   ? const CircularProgressIndicator(strokeWidth: 2.4)
                                   : Column(
                                       mainAxisSize: MainAxisSize.min,
@@ -1500,89 +1670,183 @@ class _HomeScreenState extends State<HomeScreen>
                                         ),
                                         const SizedBox(height: 12),
                                         OutlinedButton.icon(
-                                          onPressed: () => triggerRefresh(ctx, setSheet),
+                                          onPressed: triggerRefresh,
                                           icon: const Icon(Icons.refresh_rounded, size: 16),
                                           label: const Text('刷新列表'),
                                         ),
                                       ],
                                     ),
                             )
-                          : ListView.separated(
-                              itemCount: _nodes.length,
-                              separatorBuilder: (_, _) => const SizedBox(height: 8),
-                              itemBuilder: (_, idx) {
-                                final n = _nodes[idx];
-                                final selected = _selectedNode?.nodeUid == n.nodeUid;
-                                final online = n.status == 'online';
-                                return InkWell(
-                                  borderRadius: BorderRadius.circular(14),
-                                  onTap: () {
-                                    Navigator.pop(ctx);
-                                    _selectNode(n);
-                                  },
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-                                    decoration: BoxDecoration(
-                                      color: selected
-                                          ? cs.primary.withValues(alpha: widget.isDark ? 0.14 : 0.1)
-                                          : tileBg,
-                                      borderRadius: BorderRadius.circular(14),
-                                      border: Border.all(
-                                        color: selected ? cs.primary : tileBorder,
-                                        width: selected ? 1.2 : 1,
-                                      ),
-                                    ),
-                                    child: Row(
-                                      children: [
-                                        Container(
-                                          width: 34,
-                                          height: 34,
-                                          alignment: Alignment.center,
-                                          decoration: BoxDecoration(
-                                            color: cs.onSurface.withValues(alpha: 0.08),
-                                            borderRadius: BorderRadius.circular(10),
-                                          ),
-                                          child: Text(
-                                            n.countryCode,
-                                            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
-                                          ),
+                          : RefreshIndicator(
+                              onRefresh: triggerRefresh,
+                              child: ListView.separated(
+                                physics: const AlwaysScrollableScrollPhysics(),
+                                itemCount: _nodes.length,
+                                separatorBuilder: (_, _) => const SizedBox(height: 8),
+                                itemBuilder: (_, idx) {
+                                  final n = _nodes[idx];
+                                  final selected = _selectedNode?.nodeUid == n.nodeUid;
+                                  final isActiveConn = isConnected && _connectedNode?.nodeUid == n.nodeUid;
+                                  final online = n.status == 'online';
+                                  final isProbing = _probingNodeUids.contains(n.nodeUid);
+                                  final hasProbe = _nodeLatencyMs.containsKey(n.nodeUid);
+                                  final rtt = _nodeLatencyMs[n.nodeUid];
+                                  final unreachable = hasProbe && rtt == null && !isProbing;
+                                  final dotColor = unreachable
+                                      ? const Color(0xFFEF4444)
+                                      : online
+                                          ? const Color(0xFF10B981)
+                                          : Colors.amber;
+                                  final statusLabel = unreachable
+                                      ? '超时'
+                                      : online
+                                          ? '在线'
+                                          : '预警';
+                                  return InkWell(
+                                    borderRadius: BorderRadius.circular(14),
+                                    onTap: () {
+                                      Navigator.pop(ctx);
+                                      _selectNode(n);
+                                    },
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                                      decoration: BoxDecoration(
+                                        color: selected
+                                            ? cs.primary.withValues(alpha: widget.isDark ? 0.14 : 0.1)
+                                            : tileBg,
+                                        borderRadius: BorderRadius.circular(14),
+                                        border: Border.all(
+                                          color: selected ? cs.primary : tileBorder,
+                                          width: selected ? 1.2 : 1,
                                         ),
-                                        const SizedBox(width: 12),
-                                        Expanded(
-                                          child: Column(
-                                            crossAxisAlignment: CrossAxisAlignment.start,
-                                            children: [
-                                              Text(n.name, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                                              const SizedBox(height: 2),
-                                              Row(
-                                                children: [
-                                                  Container(
-                                                    width: 6,
-                                                    height: 6,
-                                                    decoration: BoxDecoration(
-                                                      color: online ? const Color(0xFF10B981) : Colors.amber,
-                                                      shape: BoxShape.circle,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          Container(
+                                            width: 34,
+                                            height: 34,
+                                            alignment: Alignment.center,
+                                            decoration: BoxDecoration(
+                                              color: cs.onSurface.withValues(alpha: 0.08),
+                                              borderRadius: BorderRadius.circular(10),
+                                            ),
+                                            child: Text(
+                                              n.countryCode,
+                                              style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 12),
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment: CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  n.name,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                                                ),
+                                                const SizedBox(height: 2),
+                                                Row(
+                                                  children: [
+                                                    Container(
+                                                      width: 6,
+                                                      height: 6,
+                                                      decoration: BoxDecoration(
+                                                        color: dotColor,
+                                                        shape: BoxShape.circle,
+                                                      ),
                                                     ),
-                                                  ),
-                                                  const SizedBox(width: 5),
-                                                  Text(
-                                                    '${n.groupName.isNotEmpty ? n.groupName : n.region} · 负载 ${n.loadPercent}%',
-                                                    style: TextStyle(fontSize: 11.5, color: cs.onSurface.withValues(alpha: 0.56)),
+                                                    const SizedBox(width: 5),
+                                                    Flexible(
+                                                      child: Text(
+                                                        '$statusLabel · ${n.groupName.isNotEmpty ? n.groupName : n.region} · 负载 ${n.loadPercent}%',
+                                                        overflow: TextOverflow.ellipsis,
+                                                        style: TextStyle(fontSize: 11.5, color: cs.onSurface.withValues(alpha: 0.56)),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                                if (isActiveConn && (_vpnSpeedSupported || !_isDesktop)) ...[
+                                                  const SizedBox(height: 3),
+                                                  Row(
+                                                    children: [
+                                                      Text(
+                                                        '↓ ${_formatSpeed(_downBytesPerSec)}',
+                                                        style: const TextStyle(
+                                                          fontSize: 11,
+                                                          fontWeight: FontWeight.w600,
+                                                          color: Color(0xFF10B981),
+                                                          fontFeatures: [FontFeature.tabularFigures()],
+                                                        ),
+                                                      ),
+                                                      const SizedBox(width: 8),
+                                                      Text(
+                                                        '↑ ${_formatSpeed(_upBytesPerSec)}',
+                                                        style: TextStyle(
+                                                          fontSize: 11,
+                                                          fontWeight: FontWeight.w600,
+                                                          color: widget.isDark ? const Color(0xFF00D1FF) : const Color(0xFF0284C7),
+                                                          fontFeatures: const [FontFeature.tabularFigures()],
+                                                        ),
+                                                      ),
+                                                    ],
                                                   ),
                                                 ],
-                                              ),
-                                            ],
+                                              ],
+                                            ),
                                           ),
-                                        ),
-                                        if (selected)
-                                          Icon(Icons.check_circle_rounded, color: cs.primary, size: 20)
-                                        else
-                                          Icon(Icons.radio_button_unchecked_rounded, color: cs.onSurface.withValues(alpha: 0.28), size: 19),
-                                      ],
+                                          const SizedBox(width: 8),
+                                          Container(
+                                            constraints: const BoxConstraints(minWidth: 52),
+                                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                                            decoration: BoxDecoration(
+                                              color: isProbing
+                                                  ? cs.onSurface.withValues(alpha: 0.06)
+                                                  : rtt != null
+                                                      ? _latencyColor(rtt).withValues(alpha: 0.12)
+                                                      : unreachable
+                                                          ? const Color(0xFFEF4444).withValues(alpha: 0.12)
+                                                          : cs.onSurface.withValues(alpha: 0.06),
+                                              borderRadius: BorderRadius.circular(8),
+                                            ),
+                                            child: isProbing
+                                                ? const Center(
+                                                    child: SizedBox(
+                                                      width: 11,
+                                                      height: 11,
+                                                      child: CircularProgressIndicator(strokeWidth: 1.8),
+                                                    ),
+                                                  )
+                                                : Text(
+                                                    rtt != null
+                                                        ? '$rtt ms'
+                                                        : unreachable
+                                                            ? '超时'
+                                                            : '待测',
+                                                    textAlign: TextAlign.center,
+                                                    style: TextStyle(
+                                                      fontSize: 11,
+                                                      fontWeight: FontWeight.w600,
+                                                      fontFeatures: const [FontFeature.tabularFigures()],
+                                                      color: rtt != null
+                                                          ? _latencyColor(rtt)
+                                                          : unreachable
+                                                              ? const Color(0xFFEF4444)
+                                                              : cs.onSurface.withValues(alpha: 0.45),
+                                                    ),
+                                                  ),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          if (selected)
+                                            Icon(Icons.check_circle_rounded, color: cs.primary, size: 20)
+                                          else
+                                            Icon(Icons.radio_button_unchecked_rounded, color: cs.onSurface.withValues(alpha: 0.28), size: 19),
+                                        ],
+                                      ),
                                     ),
-                                  ),
-                                );
-                              },
+                                  );
+                                },
+                              ),
                             ),
                     ),
                   ],

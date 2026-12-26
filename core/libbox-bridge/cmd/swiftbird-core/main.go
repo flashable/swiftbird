@@ -24,17 +24,75 @@ import (
 // The Flutter UI talks to it via loopback IPC so daily connect/disconnect requires zero UAC prompts,
 // and decrypted sing-box configurations are piped directly to stdin without touching disk.
 type CoreManager struct {
-	mu          sync.Mutex
-	singBoxBin  string
-	running     bool
-	mode        string
-	sessionID   string
-	startedAt   time.Time
+	mu            sync.Mutex
+	singBoxBin    string
+	running       bool
+	mode          string
+	sessionID     string
+	startedAt     time.Time
 	cmd           *exec.Cmd
 	exited        chan error
 	lastError     string
 	engineState   string // real_singbox | managed_stub
 	proxyModified bool
+	clashAPIAddr  string
+	statsClient   *http.Client
+}
+
+// pickFreeLoopbackPort finds an available TCP port on 127.0.0.1 for sing-box's local Clash stats API.
+func pickFreeLoopbackPort() string {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return ""
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	return addr
+}
+
+// injectClashStatsAPI enables sing-box experimental.clash_api.external_controller strictly on loopback
+// without modifying any routing/outbound logic or touching disk.
+func injectClashStatsAPI(plaintext []byte, addr string) []byte {
+	if addr == "" {
+		return plaintext
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(plaintext, &cfg); err != nil {
+		return plaintext
+	}
+	exp, ok := cfg["experimental"].(map[string]any)
+	if !ok || exp == nil {
+		exp = make(map[string]any)
+	}
+	clash, ok := exp["clash_api"].(map[string]any)
+	if !ok || clash == nil {
+		clash = make(map[string]any)
+	}
+	if existing, _ := clash["external_controller"].(string); strings.TrimSpace(existing) != "" {
+		return plaintext
+	}
+	clash["external_controller"] = addr
+	exp["clash_api"] = clash
+	cfg["experimental"] = exp
+	updated, err := json.Marshal(cfg)
+	if err != nil {
+		return plaintext
+	}
+	return updated
+}
+
+func existingClashAPIAddr(plaintext []byte) string {
+	var cfg struct {
+		Experimental struct {
+			ClashAPI struct {
+				ExternalController string `json:"external_controller"`
+			} `json:"clash_api"`
+		} `json:"experimental"`
+	}
+	if err := json.Unmarshal(plaintext, &cfg); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(cfg.Experimental.ClashAPI.ExternalController)
 }
 
 func (m *CoreManager) StartFromEnvelope(env *envelope.Envelope, clientPrivB64, signingPubB64, sessionID, mode string, applySysProxy bool) error {
@@ -55,9 +113,15 @@ func (m *CoreManager) StartFromEnvelope(env *envelope.Envelope, clientPrivB64, s
 	m.stopLocked()
 
 	if path, err := exec.LookPath(m.singBoxBin); err == nil {
+		clashAddr := existingClashAPIAddr(plaintext)
+		runConfig := plaintext
+		if clashAddr == "" {
+			clashAddr = pickFreeLoopbackPort()
+			runConfig = injectClashStatsAPI(plaintext, clashAddr)
+		}
 		cmd := exec.Command(path, "run", "-c", "stdin")
 		hideConsoleWindow(cmd)
-		cmd.Stdin = bytes.NewReader(plaintext)
+		cmd.Stdin = bytes.NewReader(runConfig)
 		var stderrBuf bytes.Buffer
 		cmd.Stderr = &stderrBuf
 		if err := cmd.Start(); err != nil {
@@ -96,6 +160,7 @@ func (m *CoreManager) StartFromEnvelope(env *envelope.Envelope, clientPrivB64, s
 		m.cmd = cmd
 		m.exited = exited
 		m.engineState = "real_singbox"
+		m.clashAPIAddr = clashAddr
 		if applySysProxy && mode == "system_proxy" {
 			if err := ApplySystemProxy(true, "127.0.0.1:17890"); err == nil {
 				m.proxyModified = true
@@ -140,6 +205,49 @@ func (m *CoreManager) stopLocked() {
 	m.exited = nil
 	m.running = false
 	m.sessionID = ""
+	m.clashAPIAddr = ""
+}
+
+func (m *CoreManager) Stats() map[string]any {
+	m.mu.Lock()
+	running := m.running
+	engineState := m.engineState
+	clashAddr := m.clashAPIAddr
+	client := m.statsClient
+	m.mu.Unlock()
+
+	if !running || engineState != "real_singbox" || clashAddr == "" {
+		return map[string]any{"supported": false, "rx_bytes": int64(0), "tx_bytes": int64(0)}
+	}
+	if client == nil {
+		client = &http.Client{Timeout: 800 * time.Millisecond}
+	}
+	reqCtx, cancel := context.WithTimeout(context.Background(), 700*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "http://"+clashAddr+"/connections", nil)
+	if err != nil {
+		return map[string]any{"supported": false, "rx_bytes": int64(0), "tx_bytes": int64(0)}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return map[string]any{"supported": false, "rx_bytes": int64(0), "tx_bytes": int64(0)}
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return map[string]any{"supported": false, "rx_bytes": int64(0), "tx_bytes": int64(0)}
+	}
+	var payload struct {
+		DownloadTotal int64 `json:"downloadTotal"`
+		UploadTotal   int64 `json:"uploadTotal"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return map[string]any{"supported": false, "rx_bytes": int64(0), "tx_bytes": int64(0)}
+	}
+	return map[string]any{
+		"supported": true,
+		"rx_bytes":  payload.DownloadTotal,
+		"tx_bytes":  payload.UploadTotal,
+	}
 }
 
 func (m *CoreManager) Status() map[string]any {
@@ -164,7 +272,10 @@ func main() {
 	singBoxBin := flag.String("singbox", "sing-box", "path to sing-box executable")
 	flag.Parse()
 
-	mgr := &CoreManager{singBoxBin: *singBoxBin}
+	mgr := &CoreManager{
+		singBoxBin:  *singBoxBin,
+		statsClient: &http.Client{Timeout: 800 * time.Millisecond},
+	}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -173,6 +284,10 @@ func main() {
 
 	mux.HandleFunc("/status", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, mgr.Status())
+	})
+
+	mux.HandleFunc("/stats", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, mgr.Stats())
 	})
 
 	mux.HandleFunc("/keypair", func(w http.ResponseWriter, _ *http.Request) {

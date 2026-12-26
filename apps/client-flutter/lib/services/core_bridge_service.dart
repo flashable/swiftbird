@@ -270,17 +270,38 @@ class CoreBridgeService {
     return false;
   }
 
-  Future<({int txBytes, int rxBytes})> getVpnStats() async {
+  Future<({int txBytes, int rxBytes, bool supported})> getVpnStats() async {
     if (Platform.isAndroid) {
       try {
         final res = await _nativeChannel.invokeMapMethod<String, dynamic>('getVpnStats');
-        return (
-          txBytes: (res?['tx_bytes'] as num?)?.toInt() ?? 0,
-          rxBytes: (res?['rx_bytes'] as num?)?.toInt() ?? 0,
-        );
+        if (res != null) {
+          return (
+            txBytes: (res['tx_bytes'] as num?)?.toInt() ?? 0,
+            rxBytes: (res['rx_bytes'] as num?)?.toInt() ?? 0,
+            supported: true,
+          );
+        }
       } catch (_) {}
+      return (txBytes: 0, rxBytes: 0, supported: false);
     }
-    return (txBytes: 0, rxBytes: 0);
+    if (Platform.isWindows || Platform.isMacOS) {
+      try {
+        final resp = await _ipcClient
+            .get(Uri.parse('$ipcBaseUrl/stats'))
+            .timeout(const Duration(milliseconds: 600));
+        if (resp.statusCode == 200) {
+          final body = jsonDecode(resp.body) as Map<String, dynamic>;
+          final supported = (body['supported'] as bool?) ?? false;
+          return (
+            txBytes: (body['tx_bytes'] as num?)?.toInt() ?? 0,
+            rxBytes: (body['rx_bytes'] as num?)?.toInt() ?? 0,
+            supported: supported,
+          );
+        }
+      } catch (_) {}
+      return (txBytes: 0, rxBytes: 0, supported: false);
+    }
+    return (txBytes: 0, rxBytes: 0, supported: false);
   }
 
   Future<void> stopTunnel() async {
