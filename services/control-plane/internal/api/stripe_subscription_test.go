@@ -23,21 +23,28 @@ func signStripePayload(secret string, ts int64, body []byte) string {
 }
 
 func TestStripeSubscriptionModeAndRenewalWebhook(t *testing.T) {
-	var gotMode, gotInterval, gotSubOrderMeta string
+	var gotMode, gotInterval, gotSubOrderMeta, gotUnitAmt, gotDiscountCoupon, gotCouponDuration, gotCouponAmtOff string
 	mockStripe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/checkout/sessions" {
-			http.NotFound(w, r)
-			return
-		}
 		if err := r.ParseForm(); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		gotMode = r.Form.Get("mode")
-		gotInterval = r.Form.Get("line_items[0][price_data][recurring][interval]")
-		gotSubOrderMeta = r.Form.Get("subscription_data[metadata][order_no]")
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"cs_test_sub_1","url":"https://checkout.stripe.test/c/pay/cs_test_sub_1"}`))
+		switch r.URL.Path {
+		case "/v1/coupons":
+			gotCouponDuration = r.Form.Get("duration")
+			gotCouponAmtOff = r.Form.Get("amount_off")
+			_, _ = w.Write([]byte(`{"id":"cpn_once_creator15"}`))
+		case "/v1/checkout/sessions":
+			gotMode = r.Form.Get("mode")
+			gotInterval = r.Form.Get("line_items[0][price_data][recurring][interval]")
+			gotSubOrderMeta = r.Form.Get("subscription_data[metadata][order_no]")
+			gotUnitAmt = r.Form.Get("line_items[0][price_data][unit_amount]")
+			gotDiscountCoupon = r.Form.Get("discounts[0][coupon]")
+			_, _ = w.Write([]byte(`{"id":"cs_test_sub_1","url":"https://checkout.stripe.test/c/pay/cs_test_sub_1"}`))
+		default:
+			http.NotFound(w, r)
+		}
 	}))
 	defer mockStripe.Close()
 
@@ -49,20 +56,26 @@ func TestStripeSubscriptionModeAndRenewalWebhook(t *testing.T) {
 		APIBaseURL: mockStripe.URL,
 	})
 
-	// 1. Verify subscription checkout request parameters
+	// 1. Verify subscription checkout keeps renewals at full price via duration=once coupon
 	checkout, err := provider.CreateCheckout(payment.CheckoutRequest{
-		OrderNo:      "SBORIGIN001",
-		AmountCents:  5988,
-		Currency:     "USD",
-		PlanName:     "Annual Plan",
-		DurationDays: 365,
-		PayMode:      "subscription",
+		OrderNo:             "SBORIGIN001",
+		AmountCents:         5090,
+		OriginalAmountCents: 5988,
+		DiscountCents:       898,
+		CouponCode:          "CREATOR15",
+		Currency:            "USD",
+		PlanName:            "Annual Plan",
+		DurationDays:        365,
+		PayMode:             "subscription",
 	})
 	if err != nil {
 		t.Fatalf("CreateCheckout failed: %v", err)
 	}
 	if gotMode != "subscription" || gotInterval != "year" || gotSubOrderMeta != "SBORIGIN001" {
 		t.Fatalf("unexpected Stripe form params: mode=%q interval=%q meta=%q", gotMode, gotInterval, gotSubOrderMeta)
+	}
+	if gotCouponDuration != "once" || gotCouponAmtOff != "898" || gotUnitAmt != "5988" || gotDiscountCoupon != "cpn_once_creator15" {
+		t.Fatalf("expected once coupon on full unit_amount, got dur=%q off=%q unit=%q cpn=%q", gotCouponDuration, gotCouponAmtOff, gotUnitAmt, gotDiscountCoupon)
 	}
 	if checkout["pay_mode"] != "subscription" || !strings.Contains(fmt.Sprint(checkout["checkout_url"]), "cs_test_sub_1") {
 		t.Fatalf("unexpected checkout response: %+v", checkout)

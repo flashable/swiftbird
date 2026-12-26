@@ -69,6 +69,7 @@ func (p *StripeProvider) CreateCheckout(req CheckoutRequest) (map[string]any, er
 
 	payMode := strings.ToLower(strings.TrimSpace(req.PayMode))
 	isSubscription := payMode == "subscription" && req.DurationDays > 0
+	unitAmount := req.AmountCents
 
 	form := url.Values{}
 	if isSubscription {
@@ -78,6 +79,15 @@ func (p *StripeProvider) CreateCheckout(req CheckoutRequest) (map[string]any, er
 		form.Set("line_items[0][price_data][recurring][interval]", interval)
 		if count > 1 {
 			form.Set("line_items[0][price_data][recurring][interval_count]", strconv.Itoa(count))
+		}
+		// Keep renewals at full price by attaching a duration=once Stripe Coupon for first-cycle promo codes.
+		if req.DiscountCents > 0 && req.OriginalAmountCents > req.AmountCents {
+			couponID, err := p.createOnceCoupon(req.DiscountCents, cur, req.CouponCode)
+			if err != nil {
+				return nil, err
+			}
+			unitAmount = req.OriginalAmountCents
+			form.Set("discounts[0][coupon]", couponID)
 		}
 	} else {
 		form.Set("mode", "payment")
@@ -89,7 +99,7 @@ func (p *StripeProvider) CreateCheckout(req CheckoutRequest) (map[string]any, er
 	form.Set("cancel_url", cancelURL)
 	form.Set("line_items[0][quantity]", "1")
 	form.Set("line_items[0][price_data][currency]", cur)
-	form.Set("line_items[0][price_data][unit_amount]", strconv.FormatInt(req.AmountCents, 10))
+	form.Set("line_items[0][price_data][unit_amount]", strconv.FormatInt(unitAmount, 10))
 	form.Set("line_items[0][price_data][product_data][name]", planName)
 
 	httpReq, err := http.NewRequest(http.MethodPost, p.apiBase()+"/v1/checkout/sessions", strings.NewReader(form.Encode()))
@@ -157,6 +167,51 @@ func stripeRecurringInterval(durationDays int) (string, int) {
 		}
 		return "day", durationDays
 	}
+}
+
+func (p *StripeProvider) createOnceCoupon(amountOff int64, currency, code string) (string, error) {
+	form := url.Values{}
+	form.Set("duration", "once")
+	form.Set("amount_off", strconv.FormatInt(amountOff, 10))
+	form.Set("currency", currency)
+	label := strings.TrimSpace(code)
+	if label == "" {
+		label = "PROMO"
+	}
+	form.Set("name", "First-cycle promo "+label)
+
+	httpReq, err := http.NewRequest(http.MethodPost, p.apiBase()+"/v1/coupons", strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", err
+	}
+	httpReq.SetBasicAuth(strings.TrimSpace(p.cfg.APIKey), "")
+	httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	resp, err := sharedHTTPClient.Do(httpReq)
+	if err != nil {
+		return "", fmt.Errorf("创建 Stripe 一次性优惠券失败: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		var se struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		_ = json.Unmarshal(raw, &se)
+		if se.Error.Message != "" {
+			return "", fmt.Errorf("Stripe 优惠券创建失败: %s", se.Error.Message)
+		}
+		return "", fmt.Errorf("Stripe 优惠券创建失败 (HTTP %d)", resp.StatusCode)
+	}
+	var parsed struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil || parsed.ID == "" {
+		return "", errors.New("Stripe 未返回 Coupon ID")
+	}
+	return parsed.ID, nil
 }
 
 func (p *StripeProvider) VerifyWebhook(headers map[string]string, body []byte) (*WebhookResult, error) {

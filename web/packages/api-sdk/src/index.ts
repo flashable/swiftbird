@@ -442,6 +442,7 @@ export class SwiftBirdApiClient {
     discount_value: number;
     min_order_cents?: number;
     max_uses?: number;
+    bound_agent_id?: number;
     valid_days?: number;
   }) {
     return this.request<{ coupon: Coupon }>('/api/v1/admin/coupons', {

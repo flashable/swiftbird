@@ -53,6 +53,7 @@ export function CommercialTabs({
   const [couponCode, setCouponCode] = useState('');
   const [couponName, setCouponName] = useState('');
   const [couponVal, setCouponVal] = useState('15');
+  const [couponAgentUid, setCouponAgentUid] = useState('');
 
   const [annTitle, setAnnTitle] = useState('');
   const [annContent, setAnnContent] = useState('');
@@ -269,19 +270,33 @@ export function CommercialTabs({
               <label>折扣百分比 (%)</label>
               <input value={couponVal} onChange={(e) => setCouponVal(e.target.value)} style={{ width: 90 }} />
             </div>
+            <div className="field" style={{ marginBottom: 0 }}>
+              <label>绑定 KOL / 代理（选填）</label>
+              <select value={couponAgentUid} onChange={(e) => setCouponAgentUid(e.target.value)}>
+                <option value="">不绑定（通用促销券）</option>
+                {agents.map((a) => (
+                  <option key={a.id} value={String(a.user_id)}>
+                    {a.channel_code} (UID #{a.user_id})
+                  </option>
+                ))}
+              </select>
+            </div>
             <button
               className="btn btn-primary"
               onClick={async () => {
                 if (!couponCode || !couponName) return;
+                const boundId = couponAgentUid ? Number(couponAgentUid) : undefined;
                 await client.createAdminCoupon({
                   code: couponCode,
                   name: couponName,
                   discount_type: 'percent',
                   discount_value: Number(couponVal),
+                  ...(boundId && boundId > 0 ? { bound_agent_id: boundId } : {}),
                 });
                 setCouponCode('');
                 setCouponName('');
-                notify('优惠券已发布');
+                setCouponAgentUid('');
+                notify(boundId ? 'KOL 专属优惠码已发布（折扣与返佣可共存）' : '优惠券已发布');
                 await onRefresh();
               }}
             >
@@ -295,6 +310,7 @@ export function CommercialTabs({
                   <th>优惠码</th>
                   <th>名称</th>
                   <th>折扣</th>
+                  <th>绑定渠道</th>
                   <th>已用 / 上限</th>
                   <th>状态</th>
                   <th>操作</th>
@@ -303,16 +319,19 @@ export function CommercialTabs({
               <tbody>
                 {couponPager.pagedItems.length === 0 ? (
                   <TableEmptyRow
-                    colSpan={6}
+                    colSpan={7}
                     variant="orders"
                     title="暂无优惠券"
                     description="可在上方输入优惠码与折扣比例立即发布促销活动。"
                   />
-                ) : couponPager.pagedItems.map((c) => (
+                ) : couponPager.pagedItems.map((c) => {
+                  const boundAgent = c.bound_agent_id ? agents.find((a) => a.user_id === c.bound_agent_id) : undefined;
+                  return (
                   <tr key={c.id}>
                     <td className="mono">{c.code}</td>
                     <td>{c.name}</td>
                     <td>{c.discount_type === 'percent' ? `${c.discount_value}% 折扣` : formatCNY(c.discount_value)}</td>
+                    <td className="mono">{boundAgent ? boundAgent.channel_code : c.bound_agent_id ? `UID #${c.bound_agent_id}` : '-'}</td>
                     <td>{c.used_count} / {c.max_uses}</td>
                     <td>
                       <span className={`badge ${c.enabled ? 'badge-ok' : 'badge-warn'}`}>
@@ -336,7 +355,8 @@ export function CommercialTabs({
                       </button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

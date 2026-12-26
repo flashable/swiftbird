@@ -48,6 +48,7 @@ export interface Coupon {
   min_order_cents: number;
   max_uses: number;
   used_count: number;
+  bound_agent_id?: number | null;
   expire_at?: string | null;
   enabled: boolean;
 }

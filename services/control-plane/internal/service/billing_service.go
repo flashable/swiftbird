@@ -284,14 +284,17 @@ func (s *BillingService) CreateOrderWithOptions(userID, planID uint, channel, pa
 	}
 
 	checkout, err := provider.CreateCheckout(payment.CheckoutRequest{
-		OrderNo:      order.OrderNo,
-		AmountCents:  order.AmountCents,
-		Currency:     order.Currency,
-		PlanName:     plan.Name,
-		DurationDays: plan.DurationDays,
-		PayMode:      payMode,
-		ClientIP:     clientIP,
-		NotifyURL:    notifyURL,
+		OrderNo:             order.OrderNo,
+		AmountCents:         order.AmountCents,
+		OriginalAmountCents: plan.PriceCents,
+		DiscountCents:       discount,
+		CouponCode:          couponCode,
+		Currency:            order.Currency,
+		PlanName:            plan.Name,
+		DurationDays:        plan.DurationDays,
+		PayMode:             payMode,
+		ClientIP:            clientIP,
+		NotifyURL:           notifyURL,
 	})
 	if err != nil {
 		_ = s.db.Delete(order).Error
