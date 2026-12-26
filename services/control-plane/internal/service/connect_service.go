@@ -407,16 +407,20 @@ func buildSingBoxClientConfig(
 			})
 		case "hysteria2":
 			proxyTags = append(proxyTags, tag)
+			tlsCfg := map[string]any{
+				"enabled":     true,
+				"server_name": ep.SNI,
+			}
+			if ep.Insecure {
+				tlsCfg["insecure"] = true
+			}
 			hy := map[string]any{
 				"type":        "hysteria2",
 				"tag":         tag,
 				"server":      node.Host,
 				"server_port": ep.Port,
 				"password":    ephemeralPass,
-				"tls": map[string]any{
-					"enabled":     true,
-					"server_name": ep.SNI,
-				},
+				"tls":         tlsCfg,
 			}
 			if ep.ObfsPassword != "" {
 				hy["obfs"] = map[string]any{

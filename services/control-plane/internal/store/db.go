@@ -96,6 +96,7 @@ type ProtocolEndpoint struct {
 	WSPath         string `json:"ws_path,omitempty"`
 	CDNHost        string `json:"cdn_host,omitempty"`
 	ObfsPassword   string `json:"obfs_password,omitempty"`
+	Insecure       bool   `json:"insecure,omitempty"`
 }
 
 func SeedDefaults(db *gorm.DB, cfg *config.Config) error {
