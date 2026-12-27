@@ -41,6 +41,17 @@ func OpenDB(cfg *config.Config) (*gorm.DB, error) {
 			}
 		}
 		db, err = gorm.Open(sqlite.Open(cfg.SQLitePath), gormCfg)
+		if err == nil {
+			// Harden SQLite for concurrent node-agent heartbeats + client session writes.
+			_ = db.Exec("PRAGMA journal_mode=WAL;").Error
+			_ = db.Exec("PRAGMA synchronous=NORMAL;").Error
+			_ = db.Exec("PRAGMA busy_timeout=5000;").Error
+			_ = db.Exec("PRAGMA foreign_keys=ON;").Error
+			if sqlDB, poolErr := db.DB(); poolErr == nil {
+				sqlDB.SetMaxOpenConns(1)
+				sqlDB.SetMaxIdleConns(1)
+			}
+		}
 	default:
 		return nil, fmt.Errorf("unsupported DB_DRIVER: %s", cfg.DBDriver)
 	}

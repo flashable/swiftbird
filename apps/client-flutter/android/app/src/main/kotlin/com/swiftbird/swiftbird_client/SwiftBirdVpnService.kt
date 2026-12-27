@@ -136,7 +136,7 @@ class SwiftBirdVpnService : VpnService() {
             // 3. Establish dual-stack Android TUN interface excluding our own app UID (blocks IPv6 & DNS leaks)
             val builder = Builder()
                 .setSession("SwiftBird VPN")
-                .setMtu(1500)
+                .setMtu(1400)
                 .addAddress("172.19.0.1", 30)
                 .addAddress("fdfe:dcba:9876::1", 126)
                 .addDnsServer("1.1.1.1")
@@ -168,7 +168,7 @@ class SwiftBirdVpnService : VpnService() {
                 tproxyCfg.writeText(
                     """
                     tunnel:
-                      mtu: 1500
+                      mtu: 1400
                     socks5:
                       port: $LOCAL_MIXED_PORT
                       address: 127.0.0.1

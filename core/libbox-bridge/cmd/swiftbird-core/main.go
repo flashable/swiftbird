@@ -201,7 +201,12 @@ func (m *CoreManager) StartFromEnvelope(env *envelope.Envelope, clientPrivB64, s
 		}
 		if !ready {
 			_ = cmd.Process.Kill()
-			m.lastError = "sing-box did not open 127.0.0.1:17890 in time"
+			detail := cleanSingBoxError(stderrBuf.String())
+			if detail != "" {
+				m.lastError = fmt.Sprintf("sing-box did not open 127.0.0.1:17890 in time: %s", detail)
+			} else {
+				m.lastError = "sing-box did not open 127.0.0.1:17890 in time"
+			}
 			return fmt.Errorf("%s", m.lastError)
 		}
 		m.cmd = cmd

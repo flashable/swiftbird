@@ -93,11 +93,14 @@ type Runner struct {
 	cmd               *exec.Cmd
 	cmdExited         chan struct{}
 	emptyConfirmCount int
+	lastReloadAt      time.Time
+	pendingReload     bool
+	pendingConfig     []byte
 }
 
 func NewRunner(cfg Config) *Runner {
 	if cfg.HeartbeatInterval <= 0 {
-		cfg.HeartbeatInterval = 3 * time.Second
+		cfg.HeartbeatInterval = 5 * time.Second
 	}
 	return &Runner{
 		cfg:            cfg,
@@ -226,17 +229,39 @@ func (r *Runner) SyncOnce(ctx context.Context) error {
 		nextSessions[c.SessionID] = c
 	}
 	r.activeSessions = nextSessions
-	changed := hash != r.lastConfigHash || len(hb.KickSessionIDs) > 0 || coreDead
-	r.lastConfigHash = hash
+	hashChanged := hash != r.lastConfigHash
+	hasKicks := len(hb.KickSessionIDs) > 0
+	if hashChanged {
+		r.pendingConfig = serverCfgBytes
+		r.pendingReload = true
+		r.lastConfigHash = hash
+	}
+	// Debounce non-urgent restarts so rapid join/leave churn never keeps killing every user's connections.
+	const minReloadGap = 6 * time.Second
+	dueDebounce := r.pendingReload && (r.lastReloadAt.IsZero() || time.Since(r.lastReloadAt) >= minReloadGap)
+	shouldReload := coreDead || hasKicks || dueDebounce
+	cfgToApply := serverCfgBytes
+	if shouldReload && r.pendingReload && len(r.pendingConfig) > 0 {
+		cfgToApply = r.pendingConfig
+	}
+	if !shouldReload && r.pendingReload {
+		log.Printf("[node-agent] coalescing config reload (active_creds=%d, pending hash=%s)", len(hb.ActiveCredentials), hash[:12])
+	}
 	r.mu.Unlock()
 
-	if changed {
+	if shouldReload {
 		if !r.cfg.DryRun && r.cmd != nil {
 			r.collectAndReportTraffic(ctx)
 		}
-		log.Printf("[node-agent] config updated (active_creds=%d, hash=%s)", len(hb.ActiveCredentials), hash[:12])
-		if err := r.reloadSingBox(ctx, serverCfgBytes); err != nil {
+		log.Printf("[node-agent] config updated (active_creds=%d, hash=%s, kicks=%d, core_dead=%v)", len(hb.ActiveCredentials), hash[:12], len(hb.KickSessionIDs), coreDead)
+		if err := r.reloadSingBox(ctx, cfgToApply); err != nil {
 			log.Printf("[node-agent] sing-box reload warning: %v", err)
+		} else {
+			r.mu.Lock()
+			r.lastReloadAt = time.Now()
+			r.pendingReload = false
+			r.pendingConfig = nil
+			r.mu.Unlock()
 		}
 	}
 	return nil
@@ -390,16 +415,36 @@ func (r *Runner) reloadSingBox(ctx context.Context, cfgBytes []byte) error {
 	if _, err := exec.LookPath(r.cfg.SingBoxBin); err != nil {
 		return fmt.Errorf("sing-box binary %q not found (running in dry-run sync mode)", r.cfg.SingBoxBin)
 	}
+	// Validate candidate config before tearing down the currently serving sing-box process.
+	checkCtx, checkCancel := context.WithTimeout(ctx, 5*time.Second)
+	checkCmd := exec.CommandContext(checkCtx, r.cfg.SingBoxBin, "check", "-c", "stdin")
+	checkCmd.Stdin = bytes.NewReader(cfgBytes)
+	var checkOut bytes.Buffer
+	checkCmd.Stdout = &checkOut
+	checkCmd.Stderr = &checkOut
+	checkErr := checkCmd.Run()
+	checkCancel()
+	if checkErr != nil {
+		return fmt.Errorf("sing-box config check failed (keeping previous process): %v: %s", checkErr, strings.TrimSpace(checkOut.String()))
+	}
+
 	r.stopSingBox()
 
 	cmd := exec.CommandContext(ctx, r.cfg.SingBoxBin, "run", "-c", "stdin")
 	cmd.Stdin = bytes.NewReader(cfgBytes)
+	var stderrBuf tailBuffer
+	cmd.Stderr = &stderrBuf
 	if err := cmd.Start(); err != nil {
 		return err
 	}
 	exited := make(chan struct{})
 	go func() {
-		_ = cmd.Wait()
+		err := cmd.Wait()
+		if err != nil && ctx.Err() == nil {
+			if msg := strings.TrimSpace(stderrBuf.String()); msg != "" {
+				log.Printf("[node-agent] sing-box exited (%v): %s", err, msg)
+			}
+		}
 		close(exited)
 	}()
 	r.mu.Lock()
@@ -407,6 +452,30 @@ func (r *Runner) reloadSingBox(ctx context.Context, cfgBytes []byte) error {
 	r.cmdExited = exited
 	r.mu.Unlock()
 	return nil
+}
+
+type tailBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *tailBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	const maxLen = 4096
+	if b.buf.Len()+len(p) > maxLen {
+		b.buf.Reset()
+	}
+	if len(p) > maxLen {
+		p = p[len(p)-maxLen:]
+	}
+	return b.buf.Write(p)
+}
+
+func (b *tailBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func (r *Runner) stopSingBox() {

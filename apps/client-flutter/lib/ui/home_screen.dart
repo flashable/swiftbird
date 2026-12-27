@@ -406,11 +406,21 @@ class _HomeScreenState extends State<HomeScreen>
     _pulseCtrl.repeat(reverse: true);
 
     try {
+      String targetNodeUid = nodeUidOverride ?? _selectedNode?.nodeUid ?? 'auto';
+      // In Auto mode, measure real client-side RTT + jitter instead of letting the control plane guess blindly.
+      if (targetNodeUid == 'auto') {
+        final bestNode = await _pickBestFallbackNode('');
+        if (bestNode != null) {
+          targetNodeUid = bestNode.nodeUid;
+          _log('自动测速优选节点：${bestNode.name}');
+        }
+      }
+
       final kp = await _core.generateKeyPair();
       final pubB64 = await _core.exportPubKeyB64(kp);
 
       final acquired = await _api.acquireConnection(
-        nodeUid: nodeUidOverride ?? _selectedNode?.nodeUid ?? 'auto',
+        nodeUid: targetNodeUid,
         sceneTag: 'smart',
         routingMode: _routingMode,
         proxyMode: _proxyMode,
@@ -550,7 +560,7 @@ class _HomeScreenState extends State<HomeScreen>
     _liveStatsTick.value++;
 
     // Monitor BOTH Auto and Manual modes so the UI never stays stuck on "connected" after a node drops.
-    _healthProbeTimer = Timer.periodic(const Duration(seconds: 25), (_) {
+    _healthProbeTimer = Timer.periodic(const Duration(seconds: 15), (_) {
       _checkAutoNodeHealth();
     });
 
@@ -687,7 +697,7 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
-  // Run 2 fast TCP probes (plus a 3rd on high jitter or failure) and return the median RTT.
+  // Run 3 fast TCP probes and score median RTT + jitter penalty to catch 1s SYN retransmits.
   Future<int?> _tcpProbeNodeMs(PublicNode node) async {
     final host = node.probeHost.trim();
     if (host.isEmpty || node.probePort <= 0) return null;
@@ -697,17 +707,16 @@ class _HomeScreenState extends State<HomeScreen>
     await Future<void>.delayed(const Duration(milliseconds: 30));
     final s2 = await _tcpProbeOnceMs(host, node.probePort);
     if (s2 != null) samples.add(s2);
-
-    final needThird =
-        samples.length < 2 || (samples[0] - samples[1]).abs() > 60;
-    if (needThird) {
-      await Future<void>.delayed(const Duration(milliseconds: 30));
-      final s3 = await _tcpProbeOnceMs(host, node.probePort);
-      if (s3 != null) samples.add(s3);
-    }
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    final s3 = await _tcpProbeOnceMs(host, node.probePort);
+    if (s3 != null) samples.add(s3);
     if (samples.isEmpty) return null;
     samples.sort();
-    return samples[samples.length ~/ 2];
+    final median = samples[samples.length ~/ 2];
+    final spikes = samples.where((ms) => ms >= 900).length;
+    final missing = 3 - samples.length;
+    // Penalize packet-loss retransmits / timeouts heavily so Auto mode avoids unstable paths.
+    return median + spikes * 180 + missing * 250;
   }
 
   Future<PublicNode?> _pickBestFallbackNode(String currentUid) async {
@@ -809,9 +818,11 @@ class _HomeScreenState extends State<HomeScreen>
     final probe = await _probeActiveTunnel();
     if (!mounted || _tunnelState != TunnelState.connected) return;
 
-    const poorRttThresholdMs = 1800;
+    // Keep long-lived connections alive: tolerate transient RTT spikes and only switch
+    // when the tunnel actually fails or stays severely degraded repeatedly.
+    const severeRttThresholdMs = 2500;
     final isHealthy = isAutoMode
-        ? (probe.ok && probe.latencyMs < poorRttThresholdMs)
+        ? (probe.ok && probe.latencyMs < severeRttThresholdMs)
         : probe.ok;
     if (isHealthy) {
       _poorNetworkStrikes = 0;
@@ -821,8 +832,8 @@ class _HomeScreenState extends State<HomeScreen>
     }
 
     _poorNetworkStrikes++;
-    _log('隧道连通性异常 ($_poorNetworkStrikes/2)：ok=${probe.ok} ${probe.latencyMs}ms');
-    if (_poorNetworkStrikes < 2) return;
+    _log('隧道连通性异常 ($_poorNetworkStrikes/3)：ok=${probe.ok} ${probe.latencyMs}ms');
+    if (_poorNetworkStrikes < 3) return;
 
     if (!isAutoMode) {
       _poorNetworkStrikes = 0;
@@ -834,7 +845,7 @@ class _HomeScreenState extends State<HomeScreen>
     }
 
     // Cooldown prevents flapping back and forth in Auto mode.
-    if (_lastAutoSwitchAt != null && now.difference(_lastAutoSwitchAt!) < const Duration(seconds: 90)) {
+    if (_lastAutoSwitchAt != null && now.difference(_lastAutoSwitchAt!) < const Duration(seconds: 60)) {
       if (!probe.ok) {
         _poorNetworkStrikes = 0;
         await _recoverOrDisconnect(autoSwitch: false, reason: '节点连接已断开，请重试');

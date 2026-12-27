@@ -197,18 +197,38 @@ func (s *ConnectService) AcquireConnection(ctx context.Context, userID uint, req
 		return nil, err
 	}
 
-	// Always clean up previous session on this device so reconnecting never leaves stale duplicate credentials.
-	if existing != nil {
-		_ = s.state.RevokeCredentialBySession(ctx, existing.NodeUID, existing.SessionID)
-		if existing.NodeUID != node.NodeUID {
-			_ = s.state.QueueNodeKick(ctx, existing.NodeUID, existing.SessionID)
+	// Reuse existing credentials for the same device on the target node when possible so
+	// reconnects / app restarts / transient recovery do NOT force node-agent to kill and
+	// restart sing-box for every other connected user on that node.
+	var (
+		sessionID     string
+		ephemeralUUID string
+		ephemeralPass string
+	)
+	if existing != nil && existing.NodeUID == node.NodeUID && existing.SessionID != "" {
+		if creds, cerr := s.state.ListNodeActiveCredentials(ctx, node.NodeUID); cerr == nil {
+			for _, c := range creds {
+				if c.SessionID == existing.SessionID && c.DeviceUID == req.DeviceUID && c.UUID != "" && c.Password != "" {
+					sessionID = c.SessionID
+					ephemeralUUID = c.UUID
+					ephemeralPass = c.Password
+					break
+				}
+			}
 		}
 	}
-
-	sessionID := uuid.NewString()
-	ephemeralUUID := uuid.NewString()
-	ephemeralPass := strings.ReplaceAll(uuid.NewString(), "-", "")[:24]
-	ttl := 2 * time.Hour
+	if sessionID == "" {
+		if existing != nil {
+			_ = s.state.RevokeCredentialBySession(ctx, existing.NodeUID, existing.SessionID)
+			if existing.NodeUID != node.NodeUID {
+				_ = s.state.QueueNodeKick(ctx, existing.NodeUID, existing.SessionID)
+			}
+		}
+		sessionID = uuid.NewString()
+		ephemeralUUID = uuid.NewString()
+		ephemeralPass = strings.ReplaceAll(uuid.NewString(), "-", "")[:24]
+	}
+	ttl := 24 * time.Hour
 
 	routingMode := req.RoutingMode
 	if routingMode != "global" {
@@ -281,7 +301,7 @@ func (s *ConnectService) Heartbeat(ctx context.Context, userID uint, deviceUID, 
 	}
 	for _, sess := range sessions {
 		if sess.DeviceUID == deviceUID && sess.SessionID == sessionID {
-			ttl := 2 * time.Hour
+			ttl := 24 * time.Hour
 			if err := s.state.SetOnlineSession(ctx, sess, ttl); err != nil {
 				return false, err
 			}
@@ -372,7 +392,7 @@ func buildSingBoxClientConfig(
 			"auto_route":            true,
 			"strict_route":          true,
 			"route_exclude_address": []string{"43.131.56.208/32"},
-			"stack":                 "gvisor",
+			"stack":                 "mixed",
 		})
 	}
 
@@ -385,12 +405,13 @@ func buildSingBoxClientConfig(
 		case "vless_reality":
 			proxyTags = append(proxyTags, tag)
 			outbounds = append(outbounds, map[string]any{
-				"type":        "vless",
-				"tag":         tag,
-				"server":      node.Host,
-				"server_port": ep.Port,
-				"uuid":        ephemeralUUID,
-				"flow":        "xtls-rprx-vision",
+				"type":            "vless",
+				"tag":             tag,
+				"server":          node.Host,
+				"server_port":     ep.Port,
+				"uuid":            ephemeralUUID,
+				"flow":            "xtls-rprx-vision",
+				"packet_encoding": "xudp",
 				"tls": map[string]any{
 					"enabled":     true,
 					"server_name": ep.SNI,
@@ -463,12 +484,13 @@ func buildSingBoxClientConfig(
 	// Auto-failover urltest group across primary/fallback protocols
 	outbounds = append([]map[string]any{
 		{
-			"type":      "urltest",
-			"tag":       "proxy",
-			"outbounds": proxyTags,
-			"url":       "https://www.gstatic.com/generate_204",
-			"interval":  "3m",
-			"tolerance": 150,
+			"type":         "urltest",
+			"tag":          "proxy",
+			"outbounds":    proxyTags,
+			"url":          "https://www.gstatic.com/generate_204",
+			"interval":     "30s",
+			"tolerance":    50,
+			"idle_timeout": "15m",
 		},
 	}, outbounds...)
 

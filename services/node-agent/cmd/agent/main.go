@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -13,11 +14,17 @@ import (
 )
 
 func main() {
+	hbSec := 5
+	if raw := strings.TrimSpace(os.Getenv("HEARTBEAT_INTERVAL_SEC")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 2 && n <= 60 {
+			hbSec = n
+		}
+	}
 	cfg := agent.Config{
 		ControlPlaneURL:   strings.TrimRight(getEnv("CONTROL_PLANE_URL", "http://127.0.0.1:8088"), "/"),
 		NodeUID:           getEnv("NODE_UID", "node-local-dev-01"),
 		AgentSecret:       getEnv("NODE_AGENT_SHARED_SECRET", "dev-only-node-agent-secret-change-me"),
-		HeartbeatInterval: 3 * time.Second,
+		HeartbeatInterval: time.Duration(hbSec) * time.Second,
 		SingBoxBin:        getEnv("SING_BOX_BIN", "sing-box"),
 		RealityPrivKey:    getEnv("REALITY_PRIVATE_KEY", "REPLACE_WITH_NODE_REALITY_PRIVATE_KEY"),
 		TLSCertPath:       getEnv("TLS_CERT_PATH", ""),
