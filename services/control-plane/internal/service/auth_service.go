@@ -395,38 +395,31 @@ func (s *AuthService) upsertDeviceWithLimit(user *model.User, deviceUID, platfor
 		_ = s.db.Save(&dev).Error
 	}
 
-	// Enforce concurrent device cap by login time (oldest logins evicted first: JWT + VPN session).
-	if user.Role == "user" {
-		maxDevices := 0
-		if user.Subscription != nil {
-			maxDevices = user.Subscription.MaxDevices
-		} else {
-			var sub model.Subscription
-			if err := s.db.Where("user_id = ?", user.ID).First(&sub).Error; err == nil {
-				maxDevices = sub.MaxDevices
+	// Dedup superseded records for the same physical device (e.g. macOS/Windows reinstall creating a new device_uid).
+	// Login itself no longer evicts other devices; concurrent device caps are enforced when connecting VPN tunnels.
+	if user.Role == "user" && deviceName != "" {
+		var sameMachine []model.UserDevice
+		q := s.db.Where("user_id = ? AND device_uid <> ? AND platform = ? AND device_name = ? AND revoked = ?",
+			user.ID, deviceUID, platform, deviceName, false)
+		// For mobile platforms, identical model names can belong to different devices; also require matching last IP.
+		if platform != "macos" && platform != "windows" {
+			if ip == "" {
+				q = q.Where("1 = 0")
+			} else {
+				q = q.Where("last_ip = ?", ip)
 			}
 		}
-		if maxDevices <= 0 {
-			maxDevices = s.cfg.GuestTrialMaxDevices
-		}
-		if maxDevices <= 0 {
-			maxDevices = 2
-		}
-
-		var others []model.UserDevice
-		_ = s.db.Where("user_id = ? AND device_uid <> ? AND revoked = ? AND auth_token_id <> ''", user.ID, deviceUID, false).
-			Order("login_at asc, id asc").
-			Find(&others).Error
-		ctx := context.Background()
-		for len(others)+1 > maxDevices {
-			oldest := others[0]
-			others = others[1:]
-			_ = s.db.Model(&model.UserDevice{}).Where("id = ?", oldest.ID).
-				Updates(map[string]any{"revoked": true, "auth_token_id": ""}).Error
-			if s.state != nil {
-				if removed, err := s.state.RemoveOnlineSession(ctx, user.ID, oldest.DeviceUID); err == nil && removed != nil {
-					_ = s.state.RevokeCredentialBySession(ctx, removed.NodeUID, removed.SessionID)
-					_ = s.state.QueueNodeKick(ctx, removed.NodeUID, removed.SessionID)
+		_ = q.Find(&sameMachine).Error
+		if len(sameMachine) > 0 {
+			ctx := context.Background()
+			for _, dup := range sameMachine {
+				_ = s.db.Model(&model.UserDevice{}).Where("id = ?", dup.ID).
+					Updates(map[string]any{"revoked": true, "auth_token_id": ""}).Error
+				if s.state != nil {
+					if removed, err := s.state.RemoveOnlineSession(ctx, user.ID, dup.DeviceUID); err == nil && removed != nil {
+						_ = s.state.RevokeCredentialBySession(ctx, removed.NodeUID, removed.SessionID)
+						_ = s.state.QueueNodeKick(ctx, removed.NodeUID, removed.SessionID)
+					}
 				}
 			}
 		}

@@ -262,21 +262,25 @@ func (a *AIOpsService) RunPatrol(ctx context.Context, actor string) PatrolSummar
 		})
 	}
 
-	// 4. Default admin password check
+	// 4. Default admin password check (look up actual admin account so migrated emails don't spam errors)
 	var admin model.User
-	if err := a.db.Where("email = ?", strings.ToLower(a.cfg.SeedAdminEmail)).First(&admin).Error; err == nil {
+	if err := a.db.Where("role = ?", "admin").Order("id asc").First(&admin).Error; err == nil {
 		if bcrypt.CompareHashAndPassword([]byte(admin.PasswordHash), []byte(a.cfg.SeedAdminPassword)) == nil {
+			adminLabel := a.cfg.SeedAdminEmail
+			if admin.Email != nil && strings.TrimSpace(*admin.Email) != "" {
+				adminLabel = *admin.Email
+			}
 			candidates = append(candidates, patrolCandidate{
 				Fingerprint: "security_default_admin_pw",
 				Category:    "security",
 				Severity:    "critical",
 				RiskLevel:   "high",
 				Title:       "管理员仍在使用默认初始密码",
-				Detail:      fmt.Sprintf("账号 %s 密码尚未修改，上线前存在严重安全风险。", a.cfg.SeedAdminEmail),
+				Detail:      fmt.Sprintf("账号 %s 密码尚未修改，上线前存在严重安全风险。", adminLabel),
 				Suggestion:  "请立即点击左侧栏底部「修改管理员密码」更换为高强度密码。",
 				ActionType:  "remind_only",
 				TargetType:  "admin",
-				TargetID:    "1",
+				TargetID:    strconv.FormatUint(uint64(admin.ID), 10),
 			})
 		}
 	}
