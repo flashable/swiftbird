@@ -12,6 +12,8 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -67,12 +69,25 @@ func pickFreeLoopbackPort() string {
 	return addr
 }
 
-// injectClashStatsAPI enables sing-box experimental.clash_api.external_controller strictly on loopback
-// without modifying any routing/outbound logic or touching disk.
-func injectClashStatsAPI(plaintext []byte, addr string) []byte {
-	if addr == "" {
-		return plaintext
+const coreProtocolVersion = 2
+
+var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+
+func resolveRuntimeDataDir() string {
+	if base, err := os.UserConfigDir(); err == nil && strings.TrimSpace(base) != "" {
+		dir := filepath.Join(base, "SwiftBird")
+		if err := os.MkdirAll(dir, 0o755); err == nil {
+			return dir
+		}
 	}
+	dir := filepath.Join(os.TempDir(), "swiftbird")
+	_ = os.MkdirAll(dir, 0o755)
+	return dir
+}
+
+// prepareRuntimeConfig injects loopback Clash stats API and forces experimental.cache_file.path
+// into a persistent writable OS user directory so overwriting .app/.exe never fails on cache.db.
+func prepareRuntimeConfig(plaintext []byte, addr, dataDir string) []byte {
 	var cfg map[string]any
 	if err := json.Unmarshal(plaintext, &cfg); err != nil {
 		return plaintext
@@ -81,21 +96,35 @@ func injectClashStatsAPI(plaintext []byte, addr string) []byte {
 	if !ok || exp == nil {
 		exp = make(map[string]any)
 	}
-	clash, ok := exp["clash_api"].(map[string]any)
-	if !ok || clash == nil {
-		clash = make(map[string]any)
+	if addr != "" {
+		clash, ok := exp["clash_api"].(map[string]any)
+		if !ok || clash == nil {
+			clash = make(map[string]any)
+		}
+		if existing, _ := clash["external_controller"].(string); strings.TrimSpace(existing) == "" {
+			clash["external_controller"] = addr
+		}
+		exp["clash_api"] = clash
 	}
-	if existing, _ := clash["external_controller"].(string); strings.TrimSpace(existing) != "" {
-		return plaintext
+	if cf, ok := exp["cache_file"].(map[string]any); ok && cf != nil {
+		if enabled, _ := cf["enabled"].(bool); enabled {
+			rawPath, _ := cf["path"].(string)
+			if strings.TrimSpace(rawPath) == "" || !filepath.IsAbs(rawPath) {
+				cf["path"] = filepath.Join(dataDir, "cache.db")
+			}
+			exp["cache_file"] = cf
+		}
 	}
-	clash["external_controller"] = addr
-	exp["clash_api"] = clash
 	cfg["experimental"] = exp
 	updated, err := json.Marshal(cfg)
 	if err != nil {
 		return plaintext
 	}
 	return updated
+}
+
+func cleanSingBoxError(raw string) string {
+	return strings.TrimSpace(ansiEscapeRe.ReplaceAllString(raw, ""))
 }
 
 func existingClashAPIAddr(plaintext []byte) string {
@@ -130,13 +159,14 @@ func (m *CoreManager) StartFromEnvelope(env *envelope.Envelope, clientPrivB64, s
 	m.stopLocked()
 
 	if path, err := exec.LookPath(m.singBoxBin); err == nil {
+		dataDir := resolveRuntimeDataDir()
 		clashAddr := existingClashAPIAddr(plaintext)
-		runConfig := plaintext
 		if clashAddr == "" {
 			clashAddr = pickFreeLoopbackPort()
-			runConfig = injectClashStatsAPI(plaintext, clashAddr)
 		}
+		runConfig := prepareRuntimeConfig(plaintext, clashAddr, dataDir)
 		cmd := exec.Command(path, "run", "-c", "stdin")
+		cmd.Dir = dataDir
 		hideConsoleWindow(cmd)
 		cmd.Stdin = bytes.NewReader(runConfig)
 		var stderrBuf syncBuffer
@@ -153,7 +183,7 @@ func (m *CoreManager) StartFromEnvelope(env *envelope.Envelope, clientPrivB64, s
 		for time.Now().Before(deadline) {
 			select {
 			case err := <-exited:
-				msg := strings.TrimSpace(stderrBuf.String())
+				msg := cleanSingBoxError(stderrBuf.String())
 				if msg == "" && err != nil {
 					msg = err.Error()
 				}
@@ -195,7 +225,7 @@ func (m *CoreManager) StartFromEnvelope(env *envelope.Envelope, clientPrivB64, s
 				_ = ApplySystemProxy(false, "")
 				m.proxyModified = false
 			}
-			msg := strings.TrimSpace(errBuf.String())
+			msg := cleanSingBoxError(errBuf.String())
 			if msg == "" && waitErr != nil {
 				msg = waitErr.Error()
 			}
@@ -324,7 +354,16 @@ func main() {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "swiftbird-core", "admin": isWindowsAdmin()})
+		selfExe, _ := os.Executable()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":       "ok",
+			"service":      "swiftbird-core",
+			"admin":        isWindowsAdmin(),
+			"core_version": coreProtocolVersion,
+			"singbox_path": *singBoxBin,
+			"exe_path":     selfExe,
+			"pid":          os.Getpid(),
+		})
 	})
 
 	mux.HandleFunc("/status", func(w http.ResponseWriter, _ *http.Request) {

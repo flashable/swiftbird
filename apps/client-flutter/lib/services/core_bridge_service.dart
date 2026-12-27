@@ -48,22 +48,10 @@ class CoreBridgeService {
 
   static String _shellQuotePosix(String value) => "'${value.replaceAll("'", "'\\''")}'";
 
+  static const _expectedCoreVersion = 2;
+
   Future<void> _ensureDesktopCoreRunning({bool requireAdmin = false}) async {
     if (!Platform.isWindows && !Platform.isMacOS) return;
-    final health = await _getIpcHealth();
-    final isAdmin = (health?['admin'] as bool?) ?? false;
-    if (health != null && (!requireAdmin || isAdmin)) return;
-
-    // If a non-admin core is running and TUN needs admin, ask it to shut down cleanly first.
-    if (health != null && requireAdmin && !isAdmin) {
-      try {
-        await _ipcClient
-            .post(Uri.parse('$ipcBaseUrl/shutdown'))
-            .timeout(const Duration(seconds: 2));
-      } catch (_) {}
-      _desktopCoreProc = null;
-      await Future.delayed(const Duration(milliseconds: 350));
-    }
 
     final appDir = File(Platform.resolvedExecutable).parent.path;
     final sep = Platform.pathSeparator;
@@ -79,6 +67,36 @@ class CoreBridgeService {
         singBoxExe = File('$resDir$sep$singBoxName');
       }
     }
+
+    final health = await _getIpcHealth();
+    final isAdmin = (health?['admin'] as bool?) ?? false;
+    final runningCoreVersion = (health?['core_version'] as num?)?.toInt() ?? 0;
+    final runningSingBoxPath = (health?['singbox_path'] as String?) ?? '';
+    final isStaleCore = health != null &&
+        (runningCoreVersion < _expectedCoreVersion ||
+            (await singBoxExe.exists() &&
+                runningSingBoxPath.isNotEmpty &&
+                runningSingBoxPath != singBoxExe.path));
+
+    if (health != null && !isStaleCore && (!requireAdmin || isAdmin)) return;
+
+    // Replace an older/stale helper (e.g. left running after overwriting .app) or upgrade to admin for TUN.
+    if (health != null && (isStaleCore || (requireAdmin && !isAdmin))) {
+      try {
+        await _ipcClient
+            .post(Uri.parse('$ipcBaseUrl/shutdown'))
+            .timeout(const Duration(seconds: 2));
+      } catch (_) {}
+      if (Platform.isMacOS && isStaleCore) {
+        try {
+          await Process.run('pkill', ['-f', 'swiftbird-core']);
+          await Process.run('pkill', ['-f', 'sing-box']);
+        } catch (_) {}
+      }
+      _desktopCoreProc = null;
+      await Future.delayed(const Duration(milliseconds: 450));
+    }
+
     if (!await coreExe.exists()) return;
 
     final args = <String>['-addr', '127.0.0.1:17899'];
