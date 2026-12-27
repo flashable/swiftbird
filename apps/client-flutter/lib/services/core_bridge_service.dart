@@ -270,6 +270,39 @@ class CoreBridgeService {
     return false;
   }
 
+  /// Checks whether the underlying VPN process/service is actually running right now.
+  /// Returns null only when IPC status could not be polled transiently (do not treat as dead).
+  Future<({bool running, String lastError})?> getTunnelRuntimeStatus() async {
+    if (Platform.isAndroid || Platform.isIOS) {
+      try {
+        final res = await _nativeChannel.invokeMapMethod<String, dynamic>('getVpnStatus');
+        if (res != null) {
+          return (
+            running: (res['running'] as bool?) ?? false,
+            lastError: (res['error'] as String?) ?? '',
+          );
+        }
+      } catch (_) {}
+      return null;
+    }
+    if (Platform.isWindows || Platform.isMacOS) {
+      try {
+        final resp = await _ipcClient
+            .get(Uri.parse('$ipcBaseUrl/status'))
+            .timeout(const Duration(milliseconds: 800));
+        if (resp.statusCode == 200) {
+          final body = jsonDecode(resp.body) as Map<String, dynamic>;
+          return (
+            running: (body['running'] as bool?) ?? false,
+            lastError: (body['last_error'] as String?) ?? '',
+          );
+        }
+      } catch (_) {}
+      return null;
+    }
+    return null;
+  }
+
   Future<({int txBytes, int rxBytes, bool supported})> getVpnStats() async {
     if (Platform.isAndroid) {
       try {

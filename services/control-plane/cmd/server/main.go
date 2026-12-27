@@ -28,9 +28,19 @@ func main() {
 		log.Fatalf("open db: %v", err)
 	}
 
-	stateStore, err := store.NewStateStore(cfg)
-	if err != nil {
-		log.Fatalf("init state store: %v", err)
+	var stateStore store.StateStore
+	if cfg.RedisAddr == "" {
+		stateStore, err = store.NewSQLiteStateStore(db)
+		if err != nil {
+			log.Fatalf("init sqlite state store: %v", err)
+		}
+		log.Printf("[state-store] using persistent SQLite state store")
+	} else {
+		stateStore, err = store.NewStateStore(cfg)
+		if err != nil {
+			log.Fatalf("init state store: %v", err)
+		}
+		log.Printf("[state-store] using %s state store", stateStore.BackendName())
 	}
 
 	signer, err := crypto.NewSigner(cfg.ConfigSigningSeedHex)

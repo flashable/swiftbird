@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -85,11 +86,13 @@ type Runner struct {
 	cfg            Config
 	client         *http.Client
 	mu             sync.Mutex
-	lastConfigHash string
-	activeSessions map[string]EphemeralCredential
-	connSeen       map[string]connTrafficSnapshot
-	clashAPIAddr   string
-	cmd            *exec.Cmd
+	lastConfigHash    string
+	activeSessions    map[string]EphemeralCredential
+	connSeen          map[string]connTrafficSnapshot
+	clashAPIAddr      string
+	cmd               *exec.Cmd
+	cmdExited         chan struct{}
+	emptyConfirmCount int
 }
 
 func NewRunner(cfg Config) *Runner {
@@ -195,12 +198,35 @@ func (r *Runner) SyncOnce(ctx context.Context) error {
 	hash := hex.EncodeToString(sum[:])
 
 	r.mu.Lock()
+	prevActiveCount := len(r.activeSessions)
+	coreDead := r.cmd == nil
+	if r.cmdExited != nil {
+		select {
+		case <-r.cmdExited:
+			coreDead = true
+			r.cmd = nil
+			r.cmdExited = nil
+		default:
+		}
+	}
+	// Guard against transient empty active_credentials responses wiping all live users on a node.
+	if len(hb.ActiveCredentials) == 0 && prevActiveCount > 0 && len(hb.KickSessionIDs) == 0 && !coreDead {
+		r.emptyConfirmCount++
+		if r.emptyConfirmCount < 2 {
+			log.Printf("[node-agent] deferring empty credential reload (%d/2) to protect %d active sessions", r.emptyConfirmCount, prevActiveCount)
+			r.mu.Unlock()
+			return nil
+		}
+	} else {
+		r.emptyConfirmCount = 0
+	}
+
 	nextSessions := make(map[string]EphemeralCredential, len(hb.ActiveCredentials))
 	for _, c := range hb.ActiveCredentials {
 		nextSessions[c.SessionID] = c
 	}
 	r.activeSessions = nextSessions
-	changed := hash != r.lastConfigHash || len(hb.KickSessionIDs) > 0
+	changed := hash != r.lastConfigHash || len(hb.KickSessionIDs) > 0 || coreDead
 	r.lastConfigHash = hash
 	r.mu.Unlock()
 
@@ -371,8 +397,14 @@ func (r *Runner) reloadSingBox(ctx context.Context, cfgBytes []byte) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	exited := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(exited)
+	}()
 	r.mu.Lock()
 	r.cmd = cmd
+	r.cmdExited = exited
 	r.mu.Unlock()
 	return nil
 }
@@ -380,11 +412,28 @@ func (r *Runner) reloadSingBox(ctx context.Context, cfgBytes []byte) error {
 func (r *Runner) stopSingBox() {
 	r.mu.Lock()
 	cmd := r.cmd
+	exited := r.cmdExited
 	r.cmd = nil
+	r.cmdExited = nil
 	r.mu.Unlock()
 	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		if exited != nil {
+			select {
+			case <-exited:
+				return
+			case <-time.After(1 * time.Second):
+			}
+		}
 		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		if exited != nil {
+			select {
+			case <-exited:
+			case <-time.After(2 * time.Second):
+			}
+		} else {
+			_ = cmd.Wait()
+		}
 	}
 }
 

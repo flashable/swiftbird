@@ -208,7 +208,7 @@ func (s *ConnectService) AcquireConnection(ctx context.Context, userID uint, req
 	sessionID := uuid.NewString()
 	ephemeralUUID := uuid.NewString()
 	ephemeralPass := strings.ReplaceAll(uuid.NewString(), "-", "")[:24]
-	ttl := 15 * time.Minute
+	ttl := 2 * time.Hour
 
 	routingMode := req.RoutingMode
 	if routingMode != "global" {
@@ -281,7 +281,7 @@ func (s *ConnectService) Heartbeat(ctx context.Context, userID uint, deviceUID, 
 	}
 	for _, sess := range sessions {
 		if sess.DeviceUID == deviceUID && sess.SessionID == sessionID {
-			ttl := 15 * time.Minute
+			ttl := 2 * time.Hour
 			if err := s.state.SetOnlineSession(ctx, sess, ttl); err != nil {
 				return false, err
 			}

@@ -84,8 +84,10 @@ class _HomeScreenState extends State<HomeScreen>
   Timer? _heartbeatTimer;
   Timer? _healthProbeTimer;
   int _poorNetworkStrikes = 0;
+  int _coreDownStrikes = 0;
   bool _autoSwitchInProgress = false;
   DateTime? _lastAutoSwitchAt;
+  DateTime? _lastAutoRecoverAt;
   DateTime? _connectedAt;
   final Map<String, DateTime> _recentlyFailedNodes = {};
 
@@ -115,10 +117,34 @@ class _HomeScreenState extends State<HomeScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && !_initializing && _user != null && _nodes.isEmpty) {
+    if (state != AppLifecycleState.resumed || _initializing) return;
+    if (_user != null && _nodes.isEmpty) {
       _refreshCatalog().catchError((_) {});
-    } else if (state == AppLifecycleState.resumed && !_initializing && _bannerError != null) {
+    } else if (_bannerError != null) {
       _bootstrapApp();
+    }
+    if (_tunnelState == TunnelState.connected && _connectedNode != null) {
+      unawaited(_verifyConnectedTunnelAfterResume());
+    }
+  }
+
+  Future<void> _verifyConnectedTunnelAfterResume() async {
+    final status = await _core.getTunnelRuntimeStatus();
+    if (!mounted || _tunnelState != TunnelState.connected) return;
+    if (status != null && !status.running) {
+      await _recoverOrDisconnect(
+        autoSwitch: _selectedNode == null,
+        reason: status.lastError.isNotEmpty ? status.lastError : '系统唤醒后发现连接已断开',
+      );
+      return;
+    }
+    final probe = await _probeActiveTunnel();
+    if (!mounted || _tunnelState != TunnelState.connected) return;
+    if (!probe.ok) {
+      await _recoverOrDisconnect(
+        autoSwitch: _selectedNode == null,
+        reason: '网络已切换或休眠超时，连接已断开',
+      );
     }
   }
 
@@ -520,15 +546,33 @@ class _HomeScreenState extends State<HomeScreen>
     _upBytesPerSec = 0;
     _vpnSpeedSupported = false;
     _poorNetworkStrikes = 0;
+    _coreDownStrikes = 0;
     _liveStatsTick.value++;
 
-    // Auto-select health monitor: only switches nodes when user chose Auto (_selectedNode == null).
+    // Monitor BOTH Auto and Manual modes so the UI never stays stuck on "connected" after a node drops.
     _healthProbeTimer = Timer.periodic(const Duration(seconds: 25), (_) {
       _checkAutoNodeHealth();
     });
 
+    var tickCount = 0;
     _tickTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
       if (!mounted || _tunnelState != TunnelState.connected) return;
+      tickCount++;
+      if (tickCount % 3 == 0 && !_autoSwitchInProgress) {
+        final runtime = await _core.getTunnelRuntimeStatus();
+        if (!mounted || _tunnelState != TunnelState.connected) return;
+        if (runtime != null && !runtime.running) {
+          _coreDownStrikes++;
+          if (_coreDownStrikes >= 2) {
+            _coreDownStrikes = 0;
+            final reason = runtime.lastError.trim().isNotEmpty ? runtime.lastError.trim() : '加速内核已退出，连接已断开';
+            await _recoverOrDisconnect(autoSwitch: _selectedNode == null, reason: reason);
+            return;
+          }
+        } else if (runtime != null && runtime.running) {
+          _coreDownStrikes = 0;
+        }
+      }
       final stats = await _core.getVpnStats();
       if (!mounted || _tunnelState != TunnelState.connected) return;
       if (!stats.supported) {
@@ -564,8 +608,24 @@ class _HomeScreenState extends State<HomeScreen>
           sessionId: _activeSessionId!,
         );
         if (!alive && mounted) {
-          _showSnack('该账号已在其他设备登录，当前连接已断开');
-          await _disconnect();
+          // Verify whether the account was truly kicked or only the VPN session TTL expired / server restarted.
+          try {
+            final me = await _api.getMe();
+            if (!mounted) return;
+            setState(() {
+              _user = me.user;
+              _onlineSessions = me.onlineSessions;
+            });
+            _log('会话已过期或控制面已重启，正在自动重新建立连接...');
+            await _recoverOrDisconnect(
+              autoSwitch: _selectedNode == null,
+              reason: '连接会话已失效，请重新点击连接',
+            );
+          } on SessionKickedException catch (e) {
+            await _handleSessionKicked(e.message);
+          } catch (_) {
+            // Keep UI honest only after health probe confirms tunnel is unusable.
+          }
           return;
         }
         // Periodically refresh real subscription quota usage so remaining GB updates live
@@ -694,11 +754,48 @@ class _HomeScreenState extends State<HomeScreen>
     return candidates.first;
   }
 
+  Future<void> _recoverOrDisconnect({required bool autoSwitch, required String reason}) async {
+    if (!mounted || _autoSwitchInProgress || _tunnelState != TunnelState.connected) return;
+    _autoSwitchInProgress = true;
+    try {
+      final now = DateTime.now();
+      final canAutoRecover = _lastAutoRecoverAt == null ||
+          now.difference(_lastAutoRecoverAt!) >= const Duration(seconds: 90);
+      if (canAutoRecover && _connectedNode != null) {
+        _lastAutoRecoverAt = now;
+        _poorNetworkStrikes = 0;
+        _coreDownStrikes = 0;
+        final targetUid = autoSwitch
+            ? ((await _pickBestFallbackNode(_connectedNode!.nodeUid))?.nodeUid ?? _connectedNode!.nodeUid)
+            : _connectedNode!.nodeUid;
+        _log('检测到连接中断，尝试自动恢复：$targetUid');
+        await _connect(
+          nodeUidOverride: targetUid,
+          silentSnack: '检测到连接中断，已自动恢复连接',
+        );
+        if (mounted && _tunnelState == TunnelState.connected) {
+          return;
+        }
+      }
+      _log('连接已断开：$reason');
+      await _disconnect();
+      if (mounted) {
+        _showSnack(reason);
+      }
+    } catch (_) {
+      await _disconnect();
+      if (mounted) {
+        _showSnack(reason);
+      }
+    } finally {
+      _autoSwitchInProgress = false;
+    }
+  }
+
   Future<void> _checkAutoNodeHealth() async {
     if (!mounted ||
         _autoSwitchInProgress ||
         _tunnelState != TunnelState.connected ||
-        _selectedNode != null ||
         _connectedNode == null) {
       return;
     }
@@ -707,24 +804,43 @@ class _HomeScreenState extends State<HomeScreen>
     if (_connectedAt != null && now.difference(_connectedAt!) < const Duration(seconds: 12)) {
       return;
     }
-    // Cooldown prevents flapping back and forth.
-    if (_lastAutoSwitchAt != null && now.difference(_lastAutoSwitchAt!) < const Duration(seconds: 90)) {
-      return;
-    }
 
+    final isAutoMode = _selectedNode == null;
     final probe = await _probeActiveTunnel();
-    if (!mounted || _tunnelState != TunnelState.connected || _selectedNode != null) return;
+    if (!mounted || _tunnelState != TunnelState.connected) return;
 
     const poorRttThresholdMs = 1800;
-    final isHealthy = probe.ok && probe.latencyMs < poorRttThresholdMs;
+    final isHealthy = isAutoMode
+        ? (probe.ok && probe.latencyMs < poorRttThresholdMs)
+        : probe.ok;
     if (isHealthy) {
       _poorNetworkStrikes = 0;
+      _activeTunnelRttMs = probe.latencyMs;
+      _liveStatsTick.value++;
       return;
     }
 
     _poorNetworkStrikes++;
-    _log('自动测速不佳 ($_poorNetworkStrikes/2)：ok=${probe.ok} ${probe.latencyMs}ms');
+    _log('隧道连通性异常 ($_poorNetworkStrikes/2)：ok=${probe.ok} ${probe.latencyMs}ms');
     if (_poorNetworkStrikes < 2) return;
+
+    if (!isAutoMode) {
+      _poorNetworkStrikes = 0;
+      await _recoverOrDisconnect(
+        autoSwitch: false,
+        reason: '节点连接已断开，请重试或切换其他节点',
+      );
+      return;
+    }
+
+    // Cooldown prevents flapping back and forth in Auto mode.
+    if (_lastAutoSwitchAt != null && now.difference(_lastAutoSwitchAt!) < const Duration(seconds: 90)) {
+      if (!probe.ok) {
+        _poorNetworkStrikes = 0;
+        await _recoverOrDisconnect(autoSwitch: false, reason: '节点连接已断开，请重试');
+      }
+      return;
+    }
 
     _autoSwitchInProgress = true;
     try {
@@ -733,6 +849,11 @@ class _HomeScreenState extends State<HomeScreen>
       _recentlyFailedNodes[failedUid] = DateTime.now();
       final nextNode = await _pickBestFallbackNode(failedUid);
       if (nextNode == null || !mounted || _tunnelState != TunnelState.connected || _selectedNode != null) {
+        if (!probe.ok && mounted) {
+          _poorNetworkStrikes = 0;
+          await _disconnect();
+          _showSnack('当前节点已断开且无可用备用节点');
+        }
         return;
       }
       _lastAutoSwitchAt = DateTime.now();

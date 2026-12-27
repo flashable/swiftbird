@@ -48,8 +48,8 @@ class UpdateInstallResult {
 /// and Windows (.exe/.msi installer or .zip detached replace).
 class AppUpdater {
   static const _channel = MethodChannel('com.swiftbird.vpn/native');
-  static const fallbackVersionName = '1.0.5';
-  static const fallbackVersionCode = 105;
+  static const fallbackVersionName = '1.0.6';
+  static const fallbackVersionCode = 106;
 
   static String _fallbackArch() {
     if (Platform.isMacOS) {

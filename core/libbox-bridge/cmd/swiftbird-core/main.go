@@ -20,6 +20,23 @@ import (
 	"github.com/swiftbird/ai-vpn-system/core/libbox-bridge/envelope"
 )
 
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 // swiftbird-core runs as a local privileged helper/service on Windows/macOS.
 // The Flutter UI talks to it via loopback IPC so daily connect/disconnect requires zero UAC prompts,
 // and decrypted sing-box configurations are piped directly to stdin without touching disk.
@@ -122,7 +139,7 @@ func (m *CoreManager) StartFromEnvelope(env *envelope.Envelope, clientPrivB64, s
 		cmd := exec.Command(path, "run", "-c", "stdin")
 		hideConsoleWindow(cmd)
 		cmd.Stdin = bytes.NewReader(runConfig)
-		var stderrBuf bytes.Buffer
+		var stderrBuf syncBuffer
 		cmd.Stderr = &stderrBuf
 		if err := cmd.Start(); err != nil {
 			m.lastError = err.Error()
@@ -166,6 +183,34 @@ func (m *CoreManager) StartFromEnvelope(env *envelope.Envelope, clientPrivB64, s
 				m.proxyModified = true
 			}
 		}
+		// Keep watching sing-box after startup so unexpected exits update /status instead of lying running=true.
+		go func(procCmd *exec.Cmd, doneCh chan error, errBuf *syncBuffer) {
+			waitErr := <-doneCh
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if m.cmd != procCmd {
+				return
+			}
+			if m.proxyModified {
+				_ = ApplySystemProxy(false, "")
+				m.proxyModified = false
+			}
+			msg := strings.TrimSpace(errBuf.String())
+			if msg == "" && waitErr != nil {
+				msg = waitErr.Error()
+			}
+			if msg == "" {
+				msg = "sing-box 进程已意外退出"
+			} else {
+				msg = "sing-box 进程已退出: " + msg
+			}
+			m.cmd = nil
+			m.exited = nil
+			m.running = false
+			m.sessionID = ""
+			m.clashAPIAddr = ""
+			m.lastError = msg
+		}(cmd, exited, &stderrBuf)
 	} else {
 		// Allows end-to-end UI & IPC testing even before bundling sing-box.exe
 		m.engineState = "managed_stub"
