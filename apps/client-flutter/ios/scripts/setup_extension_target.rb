@@ -114,5 +114,14 @@ unless embed_ext.files_references.include?(ext.product_reference)
   bf.settings = { 'ATTRIBUTES' => ['RemoveHeadersOnCopy'] }
 end
 
+# Move 'Embed Foundation Extensions' before Flutter's 'Thin Binary' script phase
+# to prevent Xcode build cycle ("Cycle inside Runner").
+thin_idx = runner.build_phases.index { |p| p.respond_to?(:name) && p.name == 'Thin Binary' }
+ext_idx = runner.build_phases.index(embed_ext)
+if thin_idx && ext_idx && ext_idx > thin_idx
+  runner.build_phases.delete_at(ext_idx)
+  runner.build_phases.insert(thin_idx, embed_ext)
+end
+
 project.save
 puts "Successfully configured #{APP_BUNDLE_ID} + #{EXT_BUNDLE_ID}"
