@@ -29,7 +29,34 @@ type Config struct {
 	RealityPrivKey    string
 	TLSCertPath       string
 	TLSKeyPath        string
+	RelayConfigPath   string
 	DryRun            bool
+}
+
+// RelayConfig lets an APAC entry node (e.g. Hong Kong CN2) forward selected overseas/AI
+// domains through a clean backend exit node (e.g. Japan/Singapore/US) without altering
+// audit-block rules or exposing relay credentials to clients.
+type RelayConfig struct {
+	Outbounds []map[string]any `json:"outbounds"`
+	Rules     []map[string]any `json:"rules"`
+}
+
+func loadRelayConfig(path string) (*RelayConfig, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var rc RelayConfig
+	if err := json.Unmarshal(raw, &rc); err != nil {
+		return nil, err
+	}
+	return &rc, nil
 }
 
 type EphemeralCredential struct {
@@ -192,7 +219,17 @@ func (r *Runner) SyncOnce(ctx context.Context) error {
 		}
 	}
 
-	serverCfgBytes, err := BuildSingBoxServerConfigWithTLS(hb.EndpointsJSON, hb.ActiveCredentials, hb.AuditRules, r.cfg.RealityPrivKey, tlsCertPath, tlsKeyPath)
+	var relayCfg *RelayConfig
+	if r.cfg.RelayConfigPath != "" {
+		var rerr error
+		relayCfg, rerr = loadRelayConfig(r.cfg.RelayConfigPath)
+		if rerr != nil {
+			log.Printf("[node-agent] relay config ignored (%s): %v", r.cfg.RelayConfigPath, rerr)
+			relayCfg = nil
+		}
+	}
+
+	serverCfgBytes, err := BuildSingBoxServerConfigWithRelay(hb.EndpointsJSON, hb.ActiveCredentials, hb.AuditRules, r.cfg.RealityPrivKey, tlsCertPath, tlsKeyPath, relayCfg)
 	if err != nil {
 		return fmt.Errorf("build sing-box server config: %w", err)
 	}
@@ -516,6 +553,12 @@ func BuildSingBoxServerConfig(endpointsJSON string, creds []EphemeralCredential,
 // BuildSingBoxServerConfigWithTLS builds an in-memory sing-box server configuration,
 // enabling Hysteria2 UDP inbounds when valid TLS certificate and key paths are provided.
 func BuildSingBoxServerConfigWithTLS(endpointsJSON string, creds []EphemeralCredential, rules []AuditRule, realityPrivKey, tlsCertPath, tlsKeyPath string) ([]byte, error) {
+	return BuildSingBoxServerConfigWithRelay(endpointsJSON, creds, rules, realityPrivKey, tlsCertPath, tlsKeyPath, nil)
+}
+
+// BuildSingBoxServerConfigWithRelay builds an in-memory sing-box server configuration
+// with optional relay outbounds/rules appended AFTER audit block rules.
+func BuildSingBoxServerConfigWithRelay(endpointsJSON string, creds []EphemeralCredential, rules []AuditRule, realityPrivKey, tlsCertPath, tlsKeyPath string, relay *RelayConfig) ([]byte, error) {
 	var endpoints []ProtocolEndpoint
 	if err := json.Unmarshal([]byte(endpointsJSON), &endpoints); err != nil {
 		return nil, err
@@ -651,6 +694,19 @@ func BuildSingBoxServerConfigWithTLS(endpointsJSON string, creds []EphemeralCred
 		}
 	}
 
+	outbounds := []map[string]any{
+		{"type": "direct", "tag": "direct"},
+		{"type": "block", "tag": "block"},
+	}
+	if relay != nil {
+		if len(relay.Rules) > 0 {
+			routeRules = append(routeRules, relay.Rules...)
+		}
+		if len(relay.Outbounds) > 0 {
+			outbounds = append(outbounds, relay.Outbounds...)
+		}
+	}
+
 	cfg := map[string]any{
 		"log": map[string]any{"level": "warn", "timestamp": true},
 		"experimental": map[string]any{
@@ -658,11 +714,8 @@ func BuildSingBoxServerConfigWithTLS(endpointsJSON string, creds []EphemeralCred
 				"external_controller": "127.0.0.1:9090",
 			},
 		},
-		"inbounds": inbounds,
-		"outbounds": []map[string]any{
-			{"type": "direct", "tag": "direct"},
-			{"type": "block", "tag": "block"},
-		},
+		"inbounds":  inbounds,
+		"outbounds": outbounds,
 		"route": map[string]any{
 			"rules": routeRules,
 			"final": "direct",

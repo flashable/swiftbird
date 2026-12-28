@@ -81,3 +81,29 @@ func TestParseUserIDFromName(t *testing.T) {
 		t.Fatalf("expected 0, got %d", got)
 	}
 }
+
+func TestBuildSingBoxServerConfigWithRelay(t *testing.T) {
+	endpoints := `[{"priority":1,"protocol":"vless_reality","port":443,"sni":"www.microsoft.com","reality_short_id":"6ba85179e30d4fc2"}]`
+	rules := []AuditRule{{ID: 1, Name: "Block BT", PatternType: "protocol", Pattern: "bittorrent", Action: "reject"}}
+	relay := &RelayConfig{
+		Outbounds: []map[string]any{{"type": "vless", "tag": "relay-ai", "server": "34.2.143.180", "server_port": 443}},
+		Rules:     []map[string]any{{"domain_suffix": []string{"openai.com"}, "outbound": "relay-ai"}},
+	}
+	raw, err := BuildSingBoxServerConfigWithRelay(endpoints, nil, rules, "PRIVKEY", "", "", relay)
+	if err != nil {
+		t.Fatalf("BuildSingBoxServerConfigWithRelay: %v", err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	obs := parsed["outbounds"].([]any)
+	if len(obs) != 3 || obs[2].(map[string]any)["tag"] != "relay-ai" {
+		t.Fatalf("expected relay-ai outbound appended, got %v", obs)
+	}
+	rRules := parsed["route"].(map[string]any)["rules"].([]any)
+	// [0]=sniff, [1]=audit block bittorrent, [2]=relay openai.com
+	if len(rRules) != 3 || rRules[1].(map[string]any)["outbound"] != "block" || rRules[2].(map[string]any)["outbound"] != "relay-ai" {
+		t.Fatalf("expected audit block rule before relay rule, got %v", rRules)
+	}
+}
