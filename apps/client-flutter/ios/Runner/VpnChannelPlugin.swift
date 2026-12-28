@@ -5,16 +5,44 @@ import UIKit
 
 /// Bridges Flutter MethodChannel("com.swiftbird.vpn/native") to NETunnelProviderManager and StoreKit 2 on iOS.
 final class VpnChannelPlugin: NSObject, FlutterPlugin {
+    static let extensionBundleId = "com.hfdq.swiftbird.PacketTunnelExtension"
+    static let appGroupId = "group.com.hfdq.swiftbird"
+
     static func register(with registrar: FlutterPluginRegistrar) {
-        let channel = FlutterMethodChannel(name: "com.swiftbird.vpn/native", binaryMessenger: registrar.messenger())
+        let channel = FlutterMethodChannel(
+            name: "com.swiftbird.vpn/native",
+            binaryMessenger: registrar.messenger()
+        )
         let instance = VpnChannelPlugin()
         registrar.addMethodCallHandler(instance.handle)
     }
 
     func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
         switch call.method {
+        case "getAppInfo":
+            let info = Bundle.main.infoDictionary
+            let name = (info?["CFBundleShortVersionString"] as? String) ?? "1.0.11"
+            let rawCode = (info?["CFBundleVersion"] as? String) ?? "111"
+            result([
+                "version_name": name,
+                "version_code": Int(rawCode) ?? 111,
+                "arch": "arm64",
+            ])
+        case "getDeviceModel":
+            result(UIDevice.current.name)
         case "prepareVpn":
             result(true)
+        case "getVpnStatus":
+            NETunnelProviderManager.loadAllFromPreferences { managers, _ in
+                let active = managers?.contains {
+                    ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == Self.extensionBundleId
+                        && $0.connection.status == .connected
+                } ?? false
+                result([
+                    "running": active,
+                    "platform": "ios",
+                ])
+            }
         case "startVpn":
             guard let args = call.arguments as? [String: Any],
                   let configJson = args["config_json"] as? String else {
@@ -64,13 +92,16 @@ final class VpnChannelPlugin: NSObject, FlutterPlugin {
                 result(FlutterError(code: "NE_LOAD", message: error.localizedDescription, details: nil))
                 return
             }
-            let manager = managers?.first ?? NETunnelProviderManager()
+            let existing = managers?.first {
+                ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == Self.extensionBundleId
+            }
+            let manager = existing ?? NETunnelProviderManager()
             let proto = NETunnelProviderProtocol()
-            proto.providerBundleIdentifier = "com.hfdq.swiftbird.PacketTunnelExtension"
+            proto.providerBundleIdentifier = Self.extensionBundleId
             proto.serverAddress = "SwiftBird Edge"
             proto.providerConfiguration = [
                 "config_json": configJson,
-                "session_id": sessionId
+                "session_id": sessionId,
             ]
             manager.protocolConfiguration = proto
             manager.localizedDescription = "飞羽加速 SwiftBird"
@@ -81,11 +112,17 @@ final class VpnChannelPlugin: NSObject, FlutterPlugin {
                     result(FlutterError(code: "NE_SAVE", message: saveErr.localizedDescription, details: nil))
                     return
                 }
-                do {
-                    try manager.connection.startVPNTunnel()
-                    result(true)
-                } catch {
-                    result(FlutterError(code: "NE_START", message: error.localizedDescription, details: nil))
+                manager.loadFromPreferences { loadErr in
+                    if let loadErr = loadErr {
+                        result(FlutterError(code: "NE_RELOAD", message: loadErr.localizedDescription, details: nil))
+                        return
+                    }
+                    do {
+                        try manager.connection.startVPNTunnel()
+                        result(true)
+                    } catch {
+                        result(FlutterError(code: "NE_START", message: error.localizedDescription, details: nil))
+                    }
                 }
             }
         }
@@ -93,7 +130,11 @@ final class VpnChannelPlugin: NSObject, FlutterPlugin {
 
     private func stopPacketTunnel(result: @escaping FlutterResult) {
         NETunnelProviderManager.loadAllFromPreferences { managers, _ in
-            managers?.forEach { $0.connection.stopVPNTunnel() }
+            managers?.forEach { manager in
+                if (manager.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == Self.extensionBundleId {
+                    manager.connection.stopVPNTunnel()
+                }
+            }
             result(true)
         }
     }
@@ -115,7 +156,7 @@ final class VpnChannelPlugin: NSObject, FlutterPlugin {
                 result([
                     "transaction_id": String(tx.id),
                     "signed_payload": jws,
-                    "product_id": tx.productID
+                    "product_id": tx.productID,
                 ])
             case .userCancelled:
                 result(FlutterError(code: "CANCELLED", message: "User cancelled purchase", details: nil))

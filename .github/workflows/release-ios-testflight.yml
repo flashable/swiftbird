@@ -3,11 +3,20 @@ name: Release iOS TestFlight (IPA)
 on:
   workflow_dispatch:
     inputs:
+      verify_unsigned:
+        description: "Compile-verify Libbox.xcframework + PacketTunnelExtension without Apple signing secrets"
+        type: boolean
+        required: false
+        default: false
       skip_upload:
         description: "Build signed IPA artifact only (skip App Store Connect upload)"
         type: boolean
         required: false
         default: false
+      sing_box_version:
+        description: "SagerNet/sing-box tag version (without leading v)"
+        required: false
+        default: "1.14.11"
 
 permissions:
   contents: read
@@ -15,41 +24,77 @@ permissions:
 jobs:
   build-ios-testflight:
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Preflight secrets & PacketTunnelProvider check
+      - name: Preflight secrets
+        if: github.event.inputs.verify_unsigned != 'true'
         env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           IOS_P12_BASE64: ${{ secrets.IOS_P12_BASE64 }}
           IOS_P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
           IOS_PROVISION_PROFILE_BASE64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
           IOS_EXT_PROVISION_PROFILE_BASE64: ${{ secrets.IOS_EXT_PROVISION_PROFILE_BASE64 }}
+          IOS_PROVISION_PROFILE_NAME: ${{ secrets.IOS_PROVISION_PROFILE_NAME }}
+          IOS_EXT_PROVISION_PROFILE_NAME: ${{ secrets.IOS_EXT_PROVISION_PROFILE_NAME }}
           ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           ASC_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
           SKIP_UPLOAD: ${{ github.event.inputs.skip_upload }}
         run: |
-          if [ -z "$IOS_P12_BASE64" ] || [ -z "$IOS_P12_PASSWORD" ] || [ -z "$IOS_PROVISION_PROFILE_BASE64" ] || [ -z "$IOS_EXT_PROVISION_PROFILE_BASE64" ]; then
-            echo "::error::Missing iOS signing secrets. Configure IOS_P12_BASE64, IOS_P12_PASSWORD, IOS_PROVISION_PROFILE_BASE64, and IOS_EXT_PROVISION_PROFILE_BASE64 (see docs/IOS_TESTFLIGHT_GUIDE.md)."
+          if [ -z "$APPLE_TEAM_ID" ] || [ -z "$IOS_P12_BASE64" ] || [ -z "$IOS_P12_PASSWORD" ] || \
+             [ -z "$IOS_PROVISION_PROFILE_BASE64" ] || [ -z "$IOS_EXT_PROVISION_PROFILE_BASE64" ] || \
+             [ -z "$IOS_PROVISION_PROFILE_NAME" ] || [ -z "$IOS_EXT_PROVISION_PROFILE_NAME" ]; then
+            echo "::error::Missing iOS signing secrets. See docs/IOS_TESTFLIGHT_GUIDE.md or run with verify_unsigned=true to compile-verify first."
             exit 1
           fi
           if [ "$SKIP_UPLOAD" != "true" ] && { [ -z "$ASC_KEY_ID" ] || [ -z "$ASC_ISSUER_ID" ] || [ -z "$ASC_KEY_BASE64" ]; }; then
-            echo "::error::Missing App Store Connect API secrets for TestFlight upload (APP_STORE_CONNECT_API_KEY_ID, APP_STORE_CONNECT_ISSUER_ID, APP_STORE_CONNECT_API_KEY_BASE64)."
+            echo "::error::Missing App Store Connect API secrets for TestFlight upload."
             exit 1
           fi
-          if grep -q '// LibboxStartService' apps/client-flutter/ios/PacketTunnelExtension/PacketTunnelProvider.swift; then
-            echo "::error::PacketTunnelProvider.swift still has LibboxStartService commented out. Integrate Libbox.xcframework before publishing to TestFlight."
-            exit 1
-          fi
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
 
+      - name: Build Libbox.xcframework (sing-box experimental/libbox)
+        env:
+          SING_BOX_VERSION: ${{ github.event.inputs.sing_box_version || '1.14.11' }}
+        run: |
+          chmod +x core/libbox-bridge/scripts/build-apple.sh
+          bash core/libbox-bridge/scripts/build-apple.sh
+
+      - name: Prepare Flutter iOS dependencies & configure PacketTunnelExtension target
+        working-directory: apps/client-flutter
+        run: |
+          flutter pub get
+          flutter build ios --config-only --release --no-codesign
+          ruby ios/scripts/setup_extension_target.rb
+
+      - name: Verify unsigned iOS build (Runner + PacketTunnelExtension + Libbox)
+        if: github.event.inputs.verify_unsigned == 'true'
+        working-directory: apps/client-flutter/ios
+        run: |
+          xcodebuild \
+            -workspace Runner.xcworkspace \
+            -scheme Runner \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
       - name: Import Apple Distribution certificate & provisioning profiles
+        if: github.event.inputs.verify_unsigned != 'true'
         env:
           IOS_P12_BASE64: ${{ secrets.IOS_P12_BASE64 }}
           IOS_P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
@@ -71,11 +116,13 @@ jobs:
           echo "$IOS_PROVISION_PROFILE_BASE64" | base64 --decode > "$HOME/Library/MobileDevice/Provisioning Profiles/app.mobileprovision"
           echo "$IOS_EXT_PROVISION_PROFILE_BASE64" | base64 --decode > "$HOME/Library/MobileDevice/Provisioning Profiles/ext.mobileprovision"
 
-      - name: Write ExportOptions.plist
+      - name: Write ExportOptions.plist & build signed IPA
+        if: github.event.inputs.verify_unsigned != 'true'
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APP_PROFILE_NAME: ${{ secrets.IOS_PROVISION_PROFILE_NAME }}
           EXT_PROFILE_NAME: ${{ secrets.IOS_EXT_PROVISION_PROFILE_NAME }}
+        working-directory: apps/client-flutter
         run: |
           cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
@@ -101,14 +148,23 @@ jobs:
           </plist>
           EOF
 
-      - name: Build signed IPA
-        working-directory: apps/client-flutter
-        run: |
-          flutter pub get
-          flutter build ipa --release --export-options-plist="$RUNNER_TEMP/ExportOptions.plist"
+          xcodebuild \
+            -workspace ios/Runner.xcworkspace \
+            -scheme Runner \
+            -configuration Release \
+            -archivePath "$RUNNER_TEMP/SwiftBird.xcarchive" \
+            -destination 'generic/platform=iOS' \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            archive
+
+          xcodebuild \
+            -exportArchive \
+            -archivePath "$RUNNER_TEMP/SwiftBird.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -exportPath build/ios/ipa
 
       - name: Upload IPA to TestFlight (App Store Connect)
-        if: github.event.inputs.skip_upload != 'true'
+        if: github.event.inputs.verify_unsigned != 'true' && github.event.inputs.skip_upload != 'true'
         env:
           ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
@@ -120,6 +176,7 @@ jobs:
           xcrun altool --upload-app -f "$IPA_FILE" -t ios --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
 
       - name: Upload IPA workflow artifact
+        if: github.event.inputs.verify_unsigned != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: swiftbird-ios-ipa
@@ -131,5 +188,5 @@ jobs:
         if: always()
         run: |
           rm -f "$RUNNER_TEMP/dist.p12" "$RUNNER_TEMP/ExportOptions.plist"
-          rm -rf "$HOME/.private_keys"
+          rm -rf "$HOME/.private_keys" "$RUNNER_TEMP/SwiftBird.xcarchive"
           security delete-keychain "$RUNNER_TEMP/app-signing.keychain-db" || true

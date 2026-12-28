@@ -8,7 +8,7 @@
     </array>
     <key>com.apple.security.application-groups</key>
     <array>
-        <string>group.com.swiftbird.vpn</string>
+        <string>group.com.hfdq.swiftbird</string>
     </array>
 </dict>
 </plist>
