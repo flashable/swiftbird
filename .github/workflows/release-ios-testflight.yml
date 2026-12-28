@@ -23,11 +23,23 @@ permissions:
 
 jobs:
   build-ios-testflight:
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
     timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Ensure Xcode 26+ SDK
+        run: |
+          ls -d /Applications/Xcode*.app
+          if [ -d /Applications/Xcode_26.app ]; then
+            sudo xcode-select -s /Applications/Xcode_26.app/Contents/Developer
+          elif ls -d /Applications/Xcode_26*.app >/dev/null 2>&1; then
+            XCODE_PATH=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n1)
+            sudo xcode-select -s "${XCODE_PATH}/Contents/Developer"
+          fi
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
 
       - name: Preflight secrets
         if: github.event.inputs.verify_unsigned != 'true'

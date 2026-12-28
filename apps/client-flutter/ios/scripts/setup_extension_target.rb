@@ -103,13 +103,8 @@ if Dir.exist?(libbox_path)
   unless ext.frameworks_build_phase.files_references.include?(libbox_ref)
     ext.frameworks_build_phase.add_file_reference(libbox_ref)
   end
-  # Embed Libbox.xcframework inside Runner.app/Frameworks so the extension can load it if dynamic
-  embed_fw = runner.copy_files_build_phases.find { |p| p.name == 'Embed Frameworks' }
-  if embed_fw && !embed_fw.files_references.include?(libbox_ref)
-    bf = embed_fw.add_file_reference(libbox_ref)
-    bf.settings = { 'ATTRIBUTES' => ['CodeSignOnCopy', 'RemoveHeadersOnCopy'] }
-  end
-  puts "Linked Libbox.xcframework into #{EXT_NAME}"
+  # Note: gomobile Libbox.xcframework is a static framework — do NOT embed it in Runner.app/Frameworks.
+  puts "Linked static Libbox.xcframework into #{EXT_NAME}"
 else
   puts "WARN: #{libbox_path} not found; run core/libbox-bridge/scripts/build-apple.sh first"
 end
