@@ -134,15 +134,17 @@ class _HomeScreenState extends State<HomeScreen>
     if (status != null && !status.running) {
       await _recoverOrDisconnect(
         autoSwitch: _selectedNode == null,
-        reason: status.lastError.isNotEmpty ? status.lastError : '系统唤醒后发现连接已断开',
+        reason: status.lastError.isNotEmpty ? status.lastError : '连接已断开，请重试',
       );
       return;
     }
+    // Keep manually selected nodes pinned even if a resume probe briefly fails.
+    if (_selectedNode != null) return;
     final probe = await _probeActiveTunnel();
     if (!mounted || _tunnelState != TunnelState.connected) return;
     if (!probe.ok) {
       await _recoverOrDisconnect(
-        autoSwitch: _selectedNode == null,
+        autoSwitch: true,
         reason: '网络已切换或休眠超时，连接已断开',
       );
     }
@@ -291,7 +293,7 @@ class _HomeScreenState extends State<HomeScreen>
       }
     } catch (e) {
       _bannerError = '网络暂时不可用，请稍后重试';
-      _log('初始化异常：$e');
+      _log('初始化失败：$e');
     } finally {
       if (mounted) {
         setState(() => _initializing = false);
@@ -310,7 +312,7 @@ class _HomeScreenState extends State<HomeScreen>
     await prefs.setString('sb_jwt_token', res.token);
     await prefs.setBool('sb_logged_out', false);
     _user = res.user;
-    _log(res.isNew ? '已自动开启新设备试用' : '已恢复登录');
+    _log(res.isNew ? '已开启新设备试用' : '已恢复登录');
   }
 
   Future<void> _refreshCatalog() async {
@@ -367,7 +369,7 @@ class _HomeScreenState extends State<HomeScreen>
     await prefs.setString('sb_selected_node', nextUid);
 
     if (changed && _tunnelState == TunnelState.connected) {
-      await _connect(silentSnack: '已切换至 ${node?.name ?? '自动选择线路'}');
+      await _connect(silentSnack: '已切换至 ${node?.name ?? '自动选择'}');
     }
   }
 
@@ -412,7 +414,7 @@ class _HomeScreenState extends State<HomeScreen>
         final bestNode = await _pickBestFallbackNode('');
         if (bestNode != null) {
           targetNodeUid = bestNode.nodeUid;
-          _log('自动测速优选节点：${bestNode.name}');
+          _log('自动选定节点：${bestNode.name}');
         }
       }
 
@@ -575,7 +577,7 @@ class _HomeScreenState extends State<HomeScreen>
           _coreDownStrikes++;
           if (_coreDownStrikes >= 2) {
             _coreDownStrikes = 0;
-            final reason = runtime.lastError.trim().isNotEmpty ? runtime.lastError.trim() : '加速内核已退出，连接已断开';
+            final reason = runtime.lastError.trim().isNotEmpty ? runtime.lastError.trim() : '连接已断开';
             await _recoverOrDisconnect(autoSwitch: _selectedNode == null, reason: reason);
             return;
           }
@@ -626,10 +628,10 @@ class _HomeScreenState extends State<HomeScreen>
               _user = me.user;
               _onlineSessions = me.onlineSessions;
             });
-            _log('会话已过期或控制面已重启，正在自动重新建立连接...');
+            _log('连接已失效，正在重连...');
             await _recoverOrDisconnect(
               autoSwitch: _selectedNode == null,
-              reason: '连接会话已失效，请重新点击连接',
+              reason: '连接已失效，请重新连接',
             );
           } on SessionKickedException catch (e) {
             await _handleSessionKicked(e.message);
@@ -770,17 +772,20 @@ class _HomeScreenState extends State<HomeScreen>
       final now = DateTime.now();
       final canAutoRecover = _lastAutoRecoverAt == null ||
           now.difference(_lastAutoRecoverAt!) >= const Duration(seconds: 90);
-      if (canAutoRecover && _connectedNode != null) {
+      if (canAutoRecover && (_selectedNode != null || _connectedNode != null)) {
         _lastAutoRecoverAt = now;
         _poorNetworkStrikes = 0;
         _coreDownStrikes = 0;
-        final targetUid = autoSwitch
-            ? ((await _pickBestFallbackNode(_connectedNode!.nodeUid))?.nodeUid ?? _connectedNode!.nodeUid)
-            : _connectedNode!.nodeUid;
-        _log('检测到连接中断，尝试自动恢复：$targetUid');
+        final manualUid = _selectedNode?.nodeUid;
+        final targetUid = (manualUid != null && manualUid.isNotEmpty)
+            ? manualUid
+            : (autoSwitch
+                ? ((await _pickBestFallbackNode(_connectedNode!.nodeUid))?.nodeUid ?? _connectedNode!.nodeUid)
+                : _connectedNode!.nodeUid);
+        _log('连接中断，重连：$targetUid');
         await _connect(
           nodeUidOverride: targetUid,
-          silentSnack: '检测到连接中断，已自动恢复连接',
+          silentSnack: '连接已恢复',
         );
         if (mounted && _tunnelState == TunnelState.connected) {
           return;
@@ -818,12 +823,19 @@ class _HomeScreenState extends State<HomeScreen>
     final probe = await _probeActiveTunnel();
     if (!mounted || _tunnelState != TunnelState.connected) return;
 
-    // Keep long-lived connections alive: tolerate transient RTT spikes and only switch
-    // when the tunnel actually fails or stays severely degraded repeatedly.
+    // When the user manually selected a node, keep it pinned and only refresh RTT display.
+    if (!isAutoMode) {
+      if (probe.ok) {
+        _poorNetworkStrikes = 0;
+        _activeTunnelRttMs = probe.latencyMs;
+        _liveStatsTick.value++;
+      }
+      return;
+    }
+
+    // In Auto mode, tolerate transient RTT spikes and only switch when the tunnel fails repeatedly.
     const severeRttThresholdMs = 2500;
-    final isHealthy = isAutoMode
-        ? (probe.ok && probe.latencyMs < severeRttThresholdMs)
-        : probe.ok;
+    final isHealthy = probe.ok && probe.latencyMs < severeRttThresholdMs;
     if (isHealthy) {
       _poorNetworkStrikes = 0;
       _activeTunnelRttMs = probe.latencyMs;
@@ -832,23 +844,14 @@ class _HomeScreenState extends State<HomeScreen>
     }
 
     _poorNetworkStrikes++;
-    _log('隧道连通性异常 ($_poorNetworkStrikes/3)：ok=${probe.ok} ${probe.latencyMs}ms');
+    _log('连通性探测失败 ($_poorNetworkStrikes/3)：ok=${probe.ok} ${probe.latencyMs}ms');
     if (_poorNetworkStrikes < 3) return;
-
-    if (!isAutoMode) {
-      _poorNetworkStrikes = 0;
-      await _recoverOrDisconnect(
-        autoSwitch: false,
-        reason: '节点连接已断开，请重试或切换其他节点',
-      );
-      return;
-    }
 
     // Cooldown prevents flapping back and forth in Auto mode.
     if (_lastAutoSwitchAt != null && now.difference(_lastAutoSwitchAt!) < const Duration(seconds: 60)) {
       if (!probe.ok) {
         _poorNetworkStrikes = 0;
-        await _recoverOrDisconnect(autoSwitch: false, reason: '节点连接已断开，请重试');
+        await _recoverOrDisconnect(autoSwitch: false, reason: '当前节点已断开，请重试');
       }
       return;
     }
@@ -863,16 +866,16 @@ class _HomeScreenState extends State<HomeScreen>
         if (!probe.ok && mounted) {
           _poorNetworkStrikes = 0;
           await _disconnect();
-          _showSnack('当前节点已断开且无可用备用节点');
+          _showSnack('连接已断开，暂无其他可用节点');
         }
         return;
       }
       _lastAutoSwitchAt = DateTime.now();
       _poorNetworkStrikes = 0;
-      _log('自动切换线路：$failedName -> ${nextNode.name}');
+      _log('自动切换：$failedName -> ${nextNode.name}');
       await _connect(
         nodeUidOverride: nextNode.nodeUid,
-        silentSnack: '当前线路网络不佳，已自动切换至 ${nextNode.name}',
+        silentSnack: '已切换至 ${nextNode.name}',
       );
     } finally {
       _autoSwitchInProgress = false;
@@ -1184,7 +1187,7 @@ class _HomeScreenState extends State<HomeScreen>
                         if (_isDesktop && !_vpnSpeedSupported)
                           _metricChip(
                             Icons.verified_user_rounded,
-                            _connectedNode != null ? '加密通道运行中 · ${_connectedNode!.name}' : '加密通道运行中',
+                            _connectedNode != null ? '已连接 · ${_connectedNode!.name}' : '已连接',
                             const Color(0xFF10B981),
                           )
                         else
@@ -1255,13 +1258,13 @@ class _HomeScreenState extends State<HomeScreen>
                                       _selectedNode?.name ??
                                           (_connectedNode != null
                                               ? '自动选择 · ${_connectedNode!.name}'
-                                              : '自动选择线路'),
+                                              : '自动选择'),
                                       style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5),
                                       overflow: TextOverflow.ellipsis,
                                     ),
                                     const SizedBox(height: 2),
                                     Text(
-                                      _selectedNode != null ? '点击切换其他地区' : '自动连接最快地区 · 网络不佳自动切换',
+                                      _selectedNode != null ? '已固定当前节点 · 点击切换' : '按延迟选节点 · 断线自动切换',
                                       style: TextStyle(fontSize: 11.5, color: cs.onSurface.withValues(alpha: 0.56)),
                                     ),
                                   ],
@@ -1719,7 +1722,7 @@ class _HomeScreenState extends State<HomeScreen>
                             const SizedBox(width: 6),
                             Expanded(
                               child: Text(
-                                _connectedNode != null ? '当前：${_connectedNode!.name}' : '当前通道',
+                                _connectedNode != null ? '当前：${_connectedNode!.name}' : '当前节点',
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
                               ),
@@ -1746,7 +1749,7 @@ class _HomeScreenState extends State<HomeScreen>
                               ),
                             ] else
                               const Text(
-                                '加密通道运行中',
+                                '已连接',
                                 style: TextStyle(fontSize: 11.5, color: Color(0xFF10B981), fontWeight: FontWeight.w600),
                               ),
                           ],
@@ -1788,9 +1791,9 @@ class _HomeScreenState extends State<HomeScreen>
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  const Text('自动选择（推荐）', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                                  const Text('自动选择', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
                                   Text(
-                                    '实时匹配最快地区，网络不佳时自动切换',
+                                    '按延迟选节点，断线时自动切换',
                                     style: TextStyle(fontSize: 11.5, color: cs.onSurface.withValues(alpha: 0.56)),
                                   ),
                                 ],
@@ -2395,8 +2398,8 @@ class _HomeScreenState extends State<HomeScreen>
                     const SizedBox(height: 4),
                     Text(
                       isGuest
-                          ? '已注册邮箱将直接登录；未注册邮箱将自动绑定当前试用账号并保留时长。'
-                          : '已注册邮箱将直接登录；未注册邮箱将自动创建新账号。',
+                          ? '已注册直接登录；未注册会绑定当前账号并保留剩余时长。'
+                          : '已注册直接登录；未注册会直接创建账号。',
                       style: TextStyle(
                         fontSize: 11.5,
                         color: Theme.of(ctx).colorScheme.onSurface.withValues(alpha: 0.52),
@@ -2897,7 +2900,7 @@ class _HomeScreenState extends State<HomeScreen>
         opened = await _openExternalUrl(fallbackUrl);
       }
       if (!opened && (appScheme.isNotEmpty || fallbackUrl.isNotEmpty)) {
-        _showSnack('未检测到对应支付应用，可复制链接在浏览器打开或切换二维码付款');
+        _showSnack('未找到对应支付应用，可复制链接或改用扫码付款');
       }
     }
 
@@ -3016,7 +3019,7 @@ class _HomeScreenState extends State<HomeScreen>
                     ],
                     const SizedBox(height: 10),
                     Text(
-                      '系统每 3 秒自动刷新支付状态',
+                      '每 3 秒刷新一次支付状态',
                       style: TextStyle(fontSize: 11.5, color: Theme.of(dCtx).colorScheme.onSurface.withValues(alpha: 0.55)),
                     ),
                   ],
@@ -3258,7 +3261,7 @@ class _HomeScreenState extends State<HomeScreen>
                     Padding(
                       padding: const EdgeInsets.only(top: 5),
                       child: Text(
-                        '提示：优惠码不可与邀请/代理返佣叠加使用',
+                        '优惠码不与邀请返佣叠加',
                         style: TextStyle(
                           fontSize: 11.5,
                           color: Theme.of(ctx).colorScheme.onSurface.withValues(alpha: 0.55),
@@ -3927,7 +3930,7 @@ class _HomeScreenState extends State<HomeScreen>
                     trailing: TextButton.icon(
                       onPressed: () async {
                         final ok = await _openExternalUrl('https://t.me/+g_z0-MwpD6M2YTRl');
-                        if (!ok) _showSnack('未检测到可用浏览器或 Telegram，请手动访问官网加入');
+                        if (!ok) _showSnack('无法打开链接，请手动访问官网');
                       },
                       icon: const Icon(Icons.send_rounded, size: 14),
                       label: const Text('TG 群', style: TextStyle(fontSize: 12)),

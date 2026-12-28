@@ -84,7 +84,7 @@ class SwiftBirdVpnService : VpnService() {
             }
 
             ensureNotificationChannel()
-            startForeground(NOTIFICATION_ID, buildNotification("飞羽加速连接中", "正在启动加速内核..."))
+            startForeground(NOTIFICATION_ID, buildNotification("飞羽加速连接中", "正在连接..."))
 
             // 1. Prepare in-memory sing-box config (strip tun inbound if present, ensure mixed:17890 exists)
             val safeConfig = prepareSingBoxConfig(rawConfigJson)
@@ -191,7 +191,7 @@ class SwiftBirdVpnService : VpnService() {
                 Log.i(TAG, "Tunnel active (tunFd=${pfd.fd})")
 
                 val mgr = getSystemService(NotificationManager::class.java)
-                mgr?.notify(NOTIFICATION_ID, buildNotification("飞羽加速已连接", "加密通道运行中"))
+                mgr?.notify(NOTIFICATION_ID, buildNotification("飞羽加速已连接", "已连接"))
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to start hev-socks5-tunnel", e)
                 stopTunnelLocked()

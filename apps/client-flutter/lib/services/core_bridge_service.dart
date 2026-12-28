@@ -260,15 +260,15 @@ class CoreBridgeService {
         );
       }
       final errBody = resp.body.isEmpty ? <String, dynamic>{} : jsonDecode(resp.body) as Map<String, dynamic>;
-      final errMsg = (errBody['error'] as String?)?.trim() ?? '启动加速内核失败 (${resp.statusCode})';
+      final errMsg = (errBody['error'] as String?)?.trim() ?? '启动失败 (${resp.statusCode})';
       throw Exception(errMsg);
     } on SocketException {
       // Local daemon not running; surface clearly on desktop if bundled core exists
       if (Platform.isWindows || Platform.isMacOS) {
-        throw Exception('未能连接到本地加速内核，请重试或重启客户端');
+        throw Exception('本地服务未响应，请重试或重启客户端');
       }
     } on FormatException {
-      throw Exception('本地加速内核响应异常');
+      throw Exception('本地服务响应异常');
     }
 
     return CoreStartReport(
