@@ -74,6 +74,11 @@ jobs:
 
       - name: Prepare Flutter iOS dependencies & configure PacketTunnelExtension target
         working-directory: apps/client-flutter
+        env:
+          IOS_MANUAL_SIGN: ${{ github.event.inputs.verify_unsigned != 'true' && '1' || '0' }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          IOS_PROVISION_PROFILE_NAME: ${{ secrets.IOS_PROVISION_PROFILE_NAME }}
+          IOS_EXT_PROVISION_PROFILE_NAME: ${{ secrets.IOS_EXT_PROVISION_PROFILE_NAME }}
         run: |
           flutter pub get
           flutter build ios --config-only --release --no-codesign
@@ -111,10 +116,20 @@ jobs:
           security import "$RUNNER_TEMP/dist.p12" -P "$IOS_P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
           security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security list-keychain -d user -s "$KEYCHAIN_PATH" login.keychain-db
+          security default-keychain -d user -s "$KEYCHAIN_PATH"
 
           mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
-          echo "$IOS_PROVISION_PROFILE_BASE64" | base64 --decode > "$HOME/Library/MobileDevice/Provisioning Profiles/app.mobileprovision"
-          echo "$IOS_EXT_PROVISION_PROFILE_BASE64" | base64 --decode > "$HOME/Library/MobileDevice/Provisioning Profiles/ext.mobileprovision"
+          cp_profile() {
+            local src="$1"
+            local uuid
+            uuid=$(/usr/libexec/PlistBuddy -c 'Print :UUID' /dev/stdin <<< "$(security cms -D -i "$src")")
+            cp "$src" "$HOME/Library/MobileDevice/Provisioning Profiles/${uuid}.mobileprovision"
+            echo "Installed profile UUID: $uuid"
+          }
+          echo "$IOS_PROVISION_PROFILE_BASE64" | base64 --decode > "$RUNNER_TEMP/app.mobileprovision"
+          echo "$IOS_EXT_PROVISION_PROFILE_BASE64" | base64 --decode > "$RUNNER_TEMP/ext.mobileprovision"
+          cp_profile "$RUNNER_TEMP/app.mobileprovision"
+          cp_profile "$RUNNER_TEMP/ext.mobileprovision"
 
       - name: Write ExportOptions.plist & build signed IPA
         if: github.event.inputs.verify_unsigned != 'true'
@@ -154,7 +169,6 @@ jobs:
             -configuration Release \
             -archivePath "$RUNNER_TEMP/SwiftBird.xcarchive" \
             -destination 'generic/platform=iOS' \
-            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
             archive
 
           xcodebuild \

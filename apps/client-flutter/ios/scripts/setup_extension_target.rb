@@ -30,6 +30,13 @@ runner.build_configurations.each do |cfg|
   cfg.build_settings['PRODUCT_BUNDLE_IDENTIFIER'] = APP_BUNDLE_ID
   cfg.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = DEPLOYMENT_TARGET
   cfg.build_settings['CODE_SIGN_ENTITLEMENTS'] = 'Runner/Runner.entitlements'
+  if ENV['IOS_MANUAL_SIGN'] == '1'
+    cfg.build_settings['CODE_SIGN_STYLE'] = 'Manual'
+    cfg.build_settings['DEVELOPMENT_TEAM'] = ENV['APPLE_TEAM_ID'] if ENV['APPLE_TEAM_ID']
+    cfg.build_settings['CODE_SIGN_IDENTITY'] = 'Apple Distribution'
+    cfg.build_settings['CODE_SIGN_IDENTITY[sdk=iphoneos*]'] = 'Apple Distribution'
+    cfg.build_settings['PROVISIONING_PROFILE_SPECIFIER'] = ENV['IOS_PROVISION_PROFILE_NAME'] if ENV['IOS_PROVISION_PROFILE_NAME']
+  end
 end
 
 # 3. Create or fetch PacketTunnelExtension target
@@ -78,6 +85,13 @@ ext.build_configurations.each do |cfg|
     '-framework',
     'UIKit',
   ]
+  if ENV['IOS_MANUAL_SIGN'] == '1'
+    cfg.build_settings['CODE_SIGN_STYLE'] = 'Manual'
+    cfg.build_settings['DEVELOPMENT_TEAM'] = ENV['APPLE_TEAM_ID'] if ENV['APPLE_TEAM_ID']
+    cfg.build_settings['CODE_SIGN_IDENTITY'] = 'Apple Distribution'
+    cfg.build_settings['CODE_SIGN_IDENTITY[sdk=iphoneos*]'] = 'Apple Distribution'
+    cfg.build_settings['PROVISIONING_PROFILE_SPECIFIER'] = ENV['IOS_EXT_PROVISION_PROFILE_NAME'] if ENV['IOS_EXT_PROVISION_PROFILE_NAME']
+  end
 end
 
 # 4. Link Libbox.xcframework if present on disk (built in CI or locally via build-apple.sh)
