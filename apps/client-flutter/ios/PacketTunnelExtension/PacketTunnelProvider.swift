@@ -55,7 +55,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
         do {
             try server.start()
-            try server.startOrReloadService(configJson, LibboxOverrideOptions())
+            try server.startOrReloadService(configJson, options: LibboxOverrideOptions())
             completionHandler(nil)
         } catch {
             try? server.closeService()
@@ -145,11 +145,11 @@ private final class TunnelPlatformInterface: NSObject, LibboxPlatformInterfacePr
         nil
     }
 
-    func usePlatformAutoDetectInterfaceControl() -> Bool {
+    func usePlatformAutoDetectControl() -> Bool {
         false
     }
 
-    func autoDetectInterfaceControl(_ fd: Int32) throws {}
+    func autoDetectControl(_ fd: Int32) throws {}
 
     func openTun(_ options: (any LibboxTunOptionsProtocol)?, ret0_: UnsafeMutablePointer<Int32>?) throws {
         guard let provider = provider, let options = options else {
@@ -348,16 +348,18 @@ private final class TunnelPlatformInterface: NSObject, LibboxPlatformInterfacePr
         ])
     }
 
-    func lookupSFTPServer() throws -> String {
-        throw NSError(domain: "com.hfdq.swiftbird.vpn", code: -25, userInfo: [
+    func lookupSFTPServer(_ error: NSErrorPointer) -> String {
+        error?.pointee = NSError(domain: "com.hfdq.swiftbird.vpn", code: -25, userInfo: [
             NSLocalizedDescriptionKey: "SFTP unsupported on iOS",
         ])
+        return ""
     }
 
-    func readSystemSSHHostKey() throws -> String {
-        throw NSError(domain: "com.hfdq.swiftbird.vpn", code: -26, userInfo: [
+    func readSystemSSHHostKey(_ error: NSErrorPointer) -> String {
+        error?.pointee = NSError(domain: "com.hfdq.swiftbird.vpn", code: -26, userInfo: [
             NSLocalizedDescriptionKey: "SSH host key unsupported on iOS",
         ])
+        return ""
     }
 
     func tailscaleHostname() -> String {
