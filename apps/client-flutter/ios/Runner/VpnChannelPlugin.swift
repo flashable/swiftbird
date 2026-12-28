@@ -14,7 +14,7 @@ final class VpnChannelPlugin: NSObject, FlutterPlugin {
             binaryMessenger: registrar.messenger()
         )
         let instance = VpnChannelPlugin()
-        registrar.addMethodCallHandler(instance.handle)
+        registrar.addMethodCallDelegate(instance, channel: channel)
     }
 
     func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
