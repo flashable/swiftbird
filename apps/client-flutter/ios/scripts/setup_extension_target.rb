@@ -72,6 +72,12 @@ ext.build_configurations.each do |cfg|
   ]
   cfg.build_settings['ENABLE_BITCODE'] = 'NO'
   cfg.build_settings['GENERATE_INFOPLIST_FILE'] = 'NO'
+  cfg.build_settings['OTHER_LDFLAGS'] = [
+    '$(inherited)',
+    '-lresolv',
+    '-framework',
+    'UIKit',
+  ]
 end
 
 # 4. Link Libbox.xcframework if present on disk (built in CI or locally via build-apple.sh)
