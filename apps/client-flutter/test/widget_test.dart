@@ -9,7 +9,7 @@ void main() {
     expect(find.text('飞羽加速'), findsOneWidget);
     expect(find.text('智能分流'), findsOneWidget);
     expect(find.text('全局模式'), findsOneWidget);
-    expect(find.text('自动选择线路'), findsOneWidget);
+    expect(find.text('自动选择'), findsOneWidget);
     expect(find.text('续费'), findsOneWidget);
 
     // Tap 全局模式 toggle and verify no error

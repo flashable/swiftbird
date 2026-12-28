@@ -1,6 +1,7 @@
 import Flutter
 import NetworkExtension
 import StoreKit
+import UIKit
 
 /// Bridges Flutter MethodChannel("com.swiftbird.vpn/native") to NETunnelProviderManager and StoreKit 2 on iOS.
 final class VpnChannelPlugin: NSObject, FlutterPlugin {
@@ -24,6 +25,21 @@ final class VpnChannelPlugin: NSObject, FlutterPlugin {
             startPacketTunnel(configJson: configJson, sessionId: sessionId, result: result)
         case "stopVpn":
             stopPacketTunnel(result: result)
+        case "openExternalUrl":
+            guard let args = call.arguments as? [String: Any],
+                  let rawUrl = (args["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawUrl.isEmpty,
+                  let url = URL(string: rawUrl),
+                  let scheme = url.scheme?.lowercased(),
+                  (scheme == "http" || scheme == "https") else {
+                result(false)
+                return
+            }
+            DispatchQueue.main.async {
+                UIApplication.shared.open(url, options: [:]) { ok in
+                    result(ok)
+                }
+            }
         case "purchaseAppleProduct":
             guard let args = call.arguments as? [String: Any],
                   let productId = args["product_id"] as? String else {

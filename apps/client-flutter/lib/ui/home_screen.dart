@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -3656,7 +3657,12 @@ class _HomeScreenState extends State<HomeScreen>
           ],
         ),
         content: SingleChildScrollView(
-          child: Text(target.content, style: const TextStyle(fontSize: 13.5, height: 1.55)),
+          child: _LinkifiedText(
+            text: target.content,
+            style: const TextStyle(fontSize: 13.5, height: 1.55),
+            linkColor: Theme.of(ctx).colorScheme.primary,
+            onTapUrl: _openLinkWithFallback,
+          ),
         ),
         actions: [
           TextButton(
@@ -3740,7 +3746,49 @@ class _HomeScreenState extends State<HomeScreen>
                               ],
                             ),
                             const SizedBox(height: 6),
-                            Text(a.content, style: const TextStyle(fontSize: 13, height: 1.5)),
+                            _LinkifiedText(
+                              text: a.content,
+                              style: const TextStyle(fontSize: 13, height: 1.5),
+                              linkColor: Theme.of(ctx).colorScheme.primary,
+                              onTapUrl: _openLinkWithFallback,
+                            ),
+                            if (_extractUrls(a.content).isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Wrap(
+                                spacing: 10,
+                                runSpacing: 4,
+                                children: () {
+                                  final urls = _extractUrls(a.content);
+                                  return urls.map((u) {
+                                    final label = urls.length == 1
+                                        ? '在浏览器打开'
+                                        : (Uri.tryParse(u)?.host ?? '打开链接');
+                                    return InkWell(
+                                      borderRadius: BorderRadius.circular(6),
+                                      onTap: () => _openLinkWithFallback(u),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(Icons.open_in_new_rounded, size: 14, color: Theme.of(ctx).colorScheme.primary),
+                                            const SizedBox(width: 4),
+                                            Text(
+                                              label,
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w500,
+                                                color: Theme.of(ctx).colorScheme.primary,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    );
+                                  }).toList();
+                                }(),
+                              ),
+                            ],
                             if (a.createdAt != null) ...[
                               const SizedBox(height: 6),
                               Text(
@@ -4120,8 +4168,128 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
+  static List<String> _extractUrls(String text) => _LinkifiedText.extractUrls(text);
+
+  Future<void> _openLinkWithFallback(String rawUrl) async {
+    final trimmed = rawUrl.trim();
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
+      _showSnack('链接格式无效');
+      return;
+    }
+    final ok = await _openExternalUrl(trimmed);
+    if (!ok) {
+      await Clipboard.setData(ClipboardData(text: trimmed));
+      _showSnack('已复制链接，请在浏览器中打开');
+    }
+  }
+
   void _showSnack(String msg) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+}
+
+class _LinkifiedText extends StatefulWidget {
+  final String text;
+  final TextStyle style;
+  final Color linkColor;
+  final ValueChanged<String> onTapUrl;
+
+  const _LinkifiedText({
+    required this.text,
+    required this.style,
+    required this.linkColor,
+    required this.onTapUrl,
+  });
+
+  static final RegExp _urlRegex = RegExp(
+    r'https?://[^\s<>()（）【】\[\]]+',
+    caseSensitive: false,
+  );
+  static const String _trailingPunctuation = '.,;!?。，；！？、\'"”’》」';
+
+  static String _trimTrailingPunctuation(String url) {
+    var out = url;
+    while (out.isNotEmpty && _trailingPunctuation.contains(out[out.length - 1])) {
+      out = out.substring(0, out.length - 1);
+    }
+    return out;
+  }
+
+  static List<String> extractUrls(String text) {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final m in _urlRegex.allMatches(text)) {
+      final url = _trimTrailingPunctuation(m.group(0) ?? '');
+      if (url.isNotEmpty && seen.add(url)) {
+        out.add(url);
+      }
+    }
+    return out;
+  }
+
+  @override
+  State<_LinkifiedText> createState() => _LinkifiedTextState();
+}
+
+class _LinkifiedTextState extends State<_LinkifiedText> {
+  final List<TapGestureRecognizer> _recognizers = [];
+
+  @override
+  void didUpdateWidget(covariant _LinkifiedText oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.text != widget.text) {
+      _clearRecognizers();
+    }
+  }
+
+  void _clearRecognizers() {
+    for (final r in _recognizers) {
+      r.dispose();
+    }
+    _recognizers.clear();
+  }
+
+  @override
+  void dispose() {
+    _clearRecognizers();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _clearRecognizers();
+    final spans = <InlineSpan>[];
+    final linkStyle = widget.style.copyWith(
+      color: widget.linkColor,
+      decoration: TextDecoration.underline,
+      decorationColor: widget.linkColor,
+      fontWeight: FontWeight.w500,
+    );
+
+    var cursor = 0;
+    for (final m in _LinkifiedText._urlRegex.allMatches(widget.text)) {
+      if (m.start > cursor) {
+        spans.add(TextSpan(text: widget.text.substring(cursor, m.start), style: widget.style));
+      }
+      final raw = m.group(0) ?? '';
+      final url = _LinkifiedText._trimTrailingPunctuation(raw);
+      final suffix = raw.substring(url.length);
+      if (url.isNotEmpty) {
+        final rec = TapGestureRecognizer()..onTap = () => widget.onTapUrl(url);
+        _recognizers.add(rec);
+        spans.add(TextSpan(text: url, style: linkStyle, recognizer: rec));
+      }
+      if (suffix.isNotEmpty) {
+        spans.add(TextSpan(text: suffix, style: widget.style));
+      }
+      cursor = m.end;
+    }
+    if (cursor < widget.text.length) {
+      spans.add(TextSpan(text: widget.text.substring(cursor), style: widget.style));
+    }
+
+    return Text.rich(TextSpan(children: spans), style: widget.style);
   }
 }

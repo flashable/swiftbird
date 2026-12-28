@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<style>
+  @font-face {
+    font-family: "HarmonyPoster";
+    src: url("file:///C:/Windows/Fonts/HarmonyOS_Sans_SC_Bold.ttf") format("truetype");
+    font-weight: 700;
+  }
+  @font-face {
+    font-family: "HarmonyPoster";
+    src: url("file:///C:/Windows/Fonts/HarmonyOS_Sans_SC_Medium.ttf") format("truetype");
+    font-weight: 500;
+  }
+  @font-face {
+    font-family: "HarmonyPoster";
+    src: url("file:///C:/Windows/Fonts/HarmonyOS_Sans_SC_Regular.ttf") format("truetype");
+    font-weight: 400;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1080px; height: 1080px; overflow: hidden;
+    font-family: "HarmonyPoster", "Segoe UI", sans-serif;
+    background: #070B14; color: #F8FAFC;
+  }
+  .canvas {
+    position: relative; width: 1080px; height: 1080px;
+    background:
+      radial-gradient(700px 520px at 50% 8%, rgba(0, 200, 245, 0.22), transparent 68%),
+      radial-gradient(640px 540px at 85% 92%, rgba(16, 185, 129, 0.16), transparent 64%),
+      linear-gradient(160deg, #070B14 0%, #0C1830 58%, #0E2240 100%);
+    padding: 72px 74px;
+    display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .top {
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .brand { display: flex; align-items: center; gap: 16px; }
+  .brand-txt { font-size: 30px; font-weight: 700; }
+  .brand-en { font-size: 16px; color: #7CEBFF; letter-spacing: 0.1em; }
+  .tag {
+    padding: 10px 20px; border-radius: 999px; font-size: 20px; font-weight: 500;
+    color: #34D399; background: rgba(16,185,129,0.12); border: 1px solid rgba(16,185,129,0.4);
+  }
+  .hero h1 {
+    font-size: 74px; line-height: 1.12; font-weight: 700; letter-spacing: -0.02em;
+    margin-bottom: 16px;
+  }
+  .hl {
+    background: linear-gradient(95deg, #38BDF8 0%, #00D1FF 50%, #34D399 100%);
+    -webkit-background-clip: text; color: transparent;
+  }
+  .hero p { font-size: 26px; color: #94A3B8; }
+  .comp {
+    background: linear-gradient(160deg, rgba(19,34,61,0.86), rgba(9,17,33,0.92));
+    border: 1.5px solid rgba(124,235,255,0.22);
+    border-radius: 30px; padding: 38px 40px;
+    box-shadow: 0 28px 70px rgba(0,0,0,0.48), inset 0 1px 0 rgba(255,255,255,0.1);
+    display: flex; flex-direction: column; gap: 28px;
+  }
+  .row-hd { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 12px; }
+  .r-name { font-size: 28px; font-weight: 700; color: #F1F5F9; }
+  .r-delta { font-size: 22px; font-weight: 700; color: #34D399; }
+  .pair { display: flex; flex-direction: column; gap: 8px; }
+  .bar-line { display: flex; align-items: center; gap: 16px; }
+  .lbl { width: 70px; font-size: 18px; color: #94A3B8; }
+  .track { flex: 1; height: 14px; border-radius: 999px; background: rgba(148,163,184,0.12); overflow: hidden; }
+  .fill { height: 100%; border-radius: 999px; }
+  .num { width: 92px; text-align: right; font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .foot {
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 20px; color: #94A3B8;
+  }
+  .foot small { color: #64748B; font-size: 16px; }
+  .cta {
+    padding: 12px 22px; border-radius: 14px; font-weight: 700; color: #070B14;
+    background: linear-gradient(95deg, #38BDF8, #34D399); font-size: 18px;
+    white-space: nowrap;
+  }
+</style>
+</head>
+<body>
+<div class="canvas">
+  <div class="top">
+    <div class="brand">
+      <svg width="62" height="62" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="bgA" x1="12" y1="8" x2="116" y2="122" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#13223D"/><stop offset="100%" stop-color="#080F1E"/>
+          </linearGradient>
+          <linearGradient id="wt" x1="24" y1="84" x2="104" y2="24" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#2563EB"/><stop offset="55%" stop-color="#00C8F5"/><stop offset="100%" stop-color="#7CEBFF"/>
+          </linearGradient>
+          <linearGradient id="wb" x1="38" y1="100" x2="102" y2="58" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#1D4ED8"/><stop offset="100%" stop-color="#06B6D4"/>
+          </linearGradient>
+        </defs>
+        <rect x="2" y="2" width="124" height="124" rx="28" fill="url(#bgA)" stroke="#1E3456" stroke-width="2"/>
+        <path d="M38 96 C54 78 74 66 102 58 C88 78 68 92 46 100 C42 101 39 99 38 96 Z" fill="url(#wb)"/>
+        <path d="M24 84 C38 56 64 32 104 24 C92 48 74 66 44 78 C36 81 29 83 24 84 Z" fill="url(#wt)"/>
+        <path d="M34 74 C49 53 71 36 99 27 C77 42 56 58 34 74 Z" fill="#E0F9FF" fill-opacity="0.7"/>
+      </svg>
+      <div>
+        <div class="brand-txt">飞羽加速</div>
+        <div class="brand-en">SWIFTBIRD · v1.0.10</div>
+      </div>
+    </div>
+    <div class="tag">实测对比</div>
+  </div>
+
+  <div class="hero">
+    <h1>从 <span style="color:#F87171;">322ms</span> 降到 <span class="hl">45ms</span></h1>
+    <p>接入香港 CN2 直连入口 + 亚太低延迟中转前后对比（华东电信中位 RTT）</p>
+  </div>
+
+  <div class="comp">
+    <div>
+      <div class="row-hd"><span class="r-name">香港 HK</span><span class="r-delta">延迟降 86%</span></div>
+      <div class="pair">
+        <div class="bar-line"><span class="lbl">优化前</span><div class="track"><div class="fill" style="width:95%; background:#475569;"></div></div><span class="num" style="color:#94A3B8;">322 ms</span></div>
+        <div class="bar-line"><span class="lbl">优化后</span><div class="track"><div class="fill" style="width:13%; background:linear-gradient(90deg,#10B981,#34D399);"></div></div><span class="num" style="color:#34D399;">45 ms</span></div>
+      </div>
+    </div>
+
+    <div>
+      <div class="row-hd"><span class="r-name">新加坡 SG（中转）</span><span class="r-delta">延迟降 73%</span></div>
+      <div class="pair">
+        <div class="bar-line"><span class="lbl">优化前</span><div class="track"><div class="fill" style="width:94%; background:#475569;"></div></div><span class="num" style="color:#94A3B8;">320 ms</span></div>
+        <div class="bar-line"><span class="lbl">优化后</span><div class="track"><div class="fill" style="width:25%; background:linear-gradient(90deg,#06B6D4,#7CEBFF);"></div></div><span class="num" style="color:#7CEBFF;">86 ms</span></div>
+      </div>
+    </div>
+
+    <div>
+      <div class="row-hd"><span class="r-name">日本东京 JP（中转）</span><span class="r-delta">延迟降 60%</span></div>
+      <div class="pair">
+        <div class="bar-line"><span class="lbl">优化前</span><div class="track"><div class="fill" style="width:79%; background:#475569;"></div></div><span class="num" style="color:#94A3B8;">267 ms</span></div>
+        <div class="bar-line"><span class="lbl">优化后</span><div class="track"><div class="fill" style="width:31%; background:linear-gradient(90deg,#2563EB,#38BDF8);"></div></div><span class="num" style="color:#7CEBFF;">106 ms</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="foot">
+    <div>Windows · macOS · Android<br/><small>AI 应用自动中转解锁 · 数据因地区与时段而异</small></div>
+    <div class="cta">github.com/flashable/swiftbird/releases</div>
+  </div>
+</div>
+</body>
+</html>
