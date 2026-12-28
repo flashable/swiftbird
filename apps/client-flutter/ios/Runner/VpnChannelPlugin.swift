@@ -1,20 +1,45 @@
+import CoreTelephony
 import Flutter
 import NetworkExtension
 import StoreKit
 import UIKit
 
-/// Bridges Flutter MethodChannel("com.swiftbird.vpn/native") to NETunnelProviderManager and StoreKit 2 on iOS.
+/// Bridges Flutter MethodChannel("com.swiftbird.vpn/native") to NETunnelProviderManager, URLSession, and StoreKit 2 on iOS.
 final class VpnChannelPlugin: NSObject, FlutterPlugin {
     static let extensionBundleId = "com.hfdq.swiftbird.PacketTunnelExtension"
     static let appGroupId = "group.com.hfdq.swiftbird"
+
+    private let channel: FlutterMethodChannel
+    private let cellularData = CTCellularData()
+
+    init(channel: FlutterMethodChannel) {
+        self.channel = channel
+        super.init()
+        cellularData.cellularDataRestrictionDidUpdateNotifier = { [weak self] state in
+            if state == .notRestricted {
+                DispatchQueue.main.async {
+                    self?.channel.invokeMethod("onNetworkPermissionGranted", arguments: nil)
+                }
+            }
+        }
+        Self.warmupNetworkPermission()
+    }
 
     static func register(with registrar: FlutterPluginRegistrar) {
         let channel = FlutterMethodChannel(
             name: "com.swiftbird.vpn/native",
             binaryMessenger: registrar.messenger()
         )
-        let instance = VpnChannelPlugin()
+        let instance = VpnChannelPlugin(channel: channel)
         registrar.addMethodCallDelegate(instance, channel: channel)
+    }
+
+    /// Triggers iOS native networking (Settings registration + CH/A wireless data permission prompt) via URLSession.
+    private static func warmupNetworkPermission() {
+        guard let url = URL(string: "http://43.131.56.208:8088/api/v1/bootstrap") else { return }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
+        req.httpMethod = "GET"
+        URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
     }
 
     func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
@@ -68,6 +93,8 @@ final class VpnChannelPlugin: NSObject, FlutterPlugin {
                     result(ok)
                 }
             }
+        case "httpRequest":
+            performHttpRequest(call: call, result: result)
         case "purchaseAppleProduct":
             guard let args = call.arguments as? [String: Any],
                   let productId = args["product_id"] as? String else {
@@ -84,6 +111,44 @@ final class VpnChannelPlugin: NSObject, FlutterPlugin {
         default:
             result(FlutterMethodNotImplemented)
         }
+    }
+
+    private func performHttpRequest(call: FlutterMethodCall, result: @escaping FlutterResult) {
+        guard let args = call.arguments as? [String: Any],
+              let rawUrl = args["url"] as? String,
+              let url = URL(string: rawUrl) else {
+            result(FlutterError(code: "BAD_ARGS", message: "Valid url required", details: nil))
+            return
+        }
+        let method = ((args["method"] as? String) ?? "GET").uppercased()
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
+        req.httpMethod = method
+        if let headers = args["headers"] as? [String: String] {
+            for (k, v) in headers {
+                req.setValue(v, forHTTPHeaderField: k)
+            }
+        }
+        if let bodyStr = args["body"] as? String, !bodyStr.isEmpty {
+            req.httpBody = bodyStr.data(using: .utf8)
+        }
+        URLSession.shared.dataTask(with: req) { data, response, error in
+            DispatchQueue.main.async {
+                if let error = error as NSError? {
+                    result(FlutterError(
+                        code: "HTTP_ERR",
+                        message: "\(error.domain)(\(error.code)): \(error.localizedDescription)",
+                        details: nil
+                    ))
+                    return
+                }
+                let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+                let body = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                result([
+                    "status_code": statusCode,
+                    "body": body,
+                ])
+            }
+        }.resume()
     }
 
     private func startPacketTunnel(configJson: String, sessionId: String, result: @escaping FlutterResult) {

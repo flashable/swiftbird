@@ -111,6 +111,12 @@ class _HomeScreenState extends State<HomeScreen>
         await _core.disposeDesktopCore();
         return true;
       }
+      if (call.method == 'onNetworkPermissionGranted') {
+        if (mounted && !_initializing && (_bannerError != null || _nodes.isEmpty)) {
+          unawaited(_bootstrapApp());
+        }
+        return true;
+      }
       return null;
     });
     _bootstrapApp();
@@ -219,7 +225,7 @@ class _HomeScreenState extends State<HomeScreen>
     }
     _deviceUid = prefs.getString('sb_device_uid') ?? _generateDeviceUid();
     _routingMode = prefs.getString('sb_routing_mode') ?? 'smart';
-    _proxyMode = prefs.getString('sb_proxy_mode') ?? 'system_proxy';
+    _proxyMode = Platform.isIOS ? 'tun' : (prefs.getString('sb_proxy_mode') ?? 'system_proxy');
     _savedNodeUid = prefs.getString('sb_selected_node') ?? 'auto';
     _killSwitch = prefs.getBool('sb_kill_switch') ?? true;
     await prefs.setString('sb_device_uid', _deviceUid);
@@ -294,7 +300,10 @@ class _HomeScreenState extends State<HomeScreen>
       }
     } catch (e) {
       _bannerError = '网络暂时不可用，请稍后重试';
-      _log('初始化失败：$e');
+      final detail = (e is ApiException && e.debugDetail != null && e.debugDetail!.isNotEmpty)
+          ? '$e [${e.debugDetail}]'
+          : '$e';
+      _log('初始化失败：$detail');
     } finally {
       if (mounted) {
         setState(() => _initializing = false);
@@ -426,7 +435,7 @@ class _HomeScreenState extends State<HomeScreen>
         nodeUid: targetNodeUid,
         sceneTag: 'smart',
         routingMode: _routingMode,
-        proxyMode: _proxyMode,
+        proxyMode: Platform.isIOS ? 'tun' : _proxyMode,
         deviceUid: _deviceUid,
         deviceName: _deviceName,
         platform: _platform,

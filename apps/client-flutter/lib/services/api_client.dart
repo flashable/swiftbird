@@ -1,10 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 
 import '../models/vpn_models.dart';
+
+const MethodChannel _iosHttpChannel = MethodChannel('com.swiftbird.vpn/native');
 
 http.Client createDirectHttpClient() {
   final inner = HttpClient();
@@ -16,8 +19,9 @@ http.Client createDirectHttpClient() {
 class ApiException implements Exception {
   final int statusCode;
   final String message;
+  final String? debugDetail;
 
-  const ApiException(this.message, {this.statusCode = 0});
+  const ApiException(this.message, {this.statusCode = 0, this.debugDetail});
 
   @override
   String toString() => message;
@@ -96,35 +100,44 @@ class SwiftBirdApiClient {
         };
 
         try {
-          late http.Response resp;
-          switch (method) {
-            case 'GET':
-              resp = await _httpClient.get(uri, headers: headers).timeout(const Duration(seconds: 10));
-              break;
-            case 'POST':
-              resp = await _httpClient
-                  .post(uri, headers: headers, body: body == null ? null : jsonEncode(body))
-                  .timeout(const Duration(seconds: 10));
-              break;
-            case 'DELETE':
-              resp = await _httpClient.delete(uri, headers: headers).timeout(const Duration(seconds: 10));
-              break;
-            default:
-              throw UnsupportedError('Unsupported HTTP method: $method');
+          late int statusCode;
+          late String respBody;
+          if (Platform.isIOS) {
+            try {
+              final res = await _iosHttpChannel
+                  .invokeMapMethod<String, dynamic>('httpRequest', {
+                'method': method,
+                'url': uri.toString(),
+                'headers': headers,
+                if (body != null) 'body': jsonEncode(body),
+              }).timeout(const Duration(seconds: 14));
+              statusCode = (res?['status_code'] as num?)?.toInt() ?? 0;
+              respBody = (res?['body'] as String?) ?? '';
+            } on MissingPluginException {
+              final resp = await _sendDartHttp(method, uri, headers, body);
+              statusCode = resp.statusCode;
+              respBody = resp.body;
+            } on PlatformException catch (pe) {
+              throw Exception('${pe.code}: ${pe.message ?? 'URLSession error'}');
+            }
+          } else {
+            final resp = await _sendDartHttp(method, uri, headers, body);
+            statusCode = resp.statusCode;
+            respBody = resp.body;
           }
 
           _activeIndex = idx;
-          final data = resp.body.isEmpty
+          final data = respBody.isEmpty
               ? <String, dynamic>{}
-              : jsonDecode(resp.body) as Map<String, dynamic>;
+              : jsonDecode(respBody) as Map<String, dynamic>;
 
-          if (resp.statusCode == 401 && data['code'] == 'SESSION_KICKED') {
+          if (statusCode == 401 && data['code'] == 'SESSION_KICKED') {
             final msg = (data['error'] as String?) ?? '该账号已在其他设备登录，当前登录已下线';
             onSessionKicked?.call(msg);
             throw SessionKickedException(msg);
           }
 
-          if (resp.statusCode == 409 && data['code'] == 'DEVICE_LIMIT_EXCEEDED') {
+          if (statusCode == 409 && data['code'] == 'DEVICE_LIMIT_EXCEEDED') {
             final list = (data['online_sessions'] as List<dynamic>? ?? const [])
                 .map((e) => OnlineSessionInfo.fromJson(e as Map<String, dynamic>))
                 .toList();
@@ -135,24 +148,24 @@ class SwiftBirdApiClient {
             );
           }
 
-          if (resp.statusCode < 200 || resp.statusCode >= 300) {
+          if (statusCode < 200 || statusCode >= 300) {
             final serverMsg = (data['error'] as String?)?.trim() ?? '';
             final msg = serverMsg.isNotEmpty
                 ? _localizeServerError(serverMsg)
-                : '请求失败 (HTTP ${resp.statusCode})';
-            if (resp.statusCode >= 500) {
-              lastErr = ApiException(msg, statusCode: resp.statusCode);
+                : '请求失败 (HTTP $statusCode)';
+            if (statusCode >= 500) {
+              lastErr = ApiException(msg, statusCode: statusCode);
               continue;
             }
-            throw ApiException(msg, statusCode: resp.statusCode);
+            throw ApiException(msg, statusCode: statusCode);
           }
           return data;
         } on DeviceLimitConflictException {
           rethrow;
         } on ApiException {
           rethrow;
-        } on Exception {
-          lastErr = const ApiException('网络连接失败，请稍后重试');
+        } on Exception catch (e) {
+          lastErr = ApiException('网络连接失败，请稍后重试', debugDetail: e.toString());
         }
       }
       if (retry + 1 < maxRetries) {
@@ -160,6 +173,26 @@ class SwiftBirdApiClient {
       }
     }
     throw lastErr ?? const ApiException('网络连接失败，请稍后重试');
+  }
+
+  Future<http.Response> _sendDartHttp(
+    String method,
+    Uri uri,
+    Map<String, String> headers,
+    Map<String, dynamic>? body,
+  ) {
+    switch (method) {
+      case 'GET':
+        return _httpClient.get(uri, headers: headers).timeout(const Duration(seconds: 10));
+      case 'POST':
+        return _httpClient
+            .post(uri, headers: headers, body: body == null ? null : jsonEncode(body))
+            .timeout(const Duration(seconds: 10));
+      case 'DELETE':
+        return _httpClient.delete(uri, headers: headers).timeout(const Duration(seconds: 10));
+      default:
+        throw UnsupportedError('Unsupported HTTP method: $method');
+    }
   }
 
   static String _localizeServerError(String raw) {
