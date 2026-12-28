@@ -401,14 +401,22 @@ func buildSingBoxClientConfig(
 
 	for idx, ep := range endpoints {
 		tag := fmt.Sprintf("ep-%d-%s", idx+1, ep.Protocol)
+		dialHost := node.Host
+		if strings.TrimSpace(ep.ClientHost) != "" {
+			dialHost = strings.TrimSpace(ep.ClientHost)
+		}
+		dialPort := ep.Port
+		if ep.ClientPort > 0 {
+			dialPort = ep.ClientPort
+		}
 		switch ep.Protocol {
 		case "vless_reality":
 			proxyTags = append(proxyTags, tag)
 			outbounds = append(outbounds, map[string]any{
 				"type":            "vless",
 				"tag":             tag,
-				"server":          node.Host,
-				"server_port":     ep.Port,
+				"server":          dialHost,
+				"server_port":     dialPort,
 				"uuid":            ephemeralUUID,
 				"flow":            "xtls-rprx-vision",
 				"packet_encoding": "xudp",
@@ -438,8 +446,8 @@ func buildSingBoxClientConfig(
 			hy := map[string]any{
 				"type":        "hysteria2",
 				"tag":         tag,
-				"server":      node.Host,
-				"server_port": ep.Port,
+				"server":      dialHost,
+				"server_port": dialPort,
 				"password":    ephemeralPass,
 				"tls":         tlsCfg,
 			}
@@ -459,8 +467,8 @@ func buildSingBoxClientConfig(
 			outbounds = append(outbounds, map[string]any{
 				"type":        "vless",
 				"tag":         tag,
-				"server":      node.Host,
-				"server_port": ep.Port,
+				"server":      dialHost,
+				"server_port": dialPort,
 				"uuid":        ephemeralUUID,
 				"tls": map[string]any{
 					"enabled":     true,
@@ -607,6 +615,19 @@ func buildSingBoxClientConfig(
 }
 
 func toPublicNode(n *model.Node, groupName string) PublicNode {
+	probeHost := n.Host
+	probePort := n.ProbePort
+	var eps []store.ProtocolEndpoint
+	if json.Unmarshal([]byte(n.EndpointsJSON), &eps) == nil && len(eps) > 0 {
+		sort.Slice(eps, func(i, j int) bool { return eps[i].Priority < eps[j].Priority })
+		for _, ep := range eps {
+			if strings.TrimSpace(ep.ClientHost) != "" && ep.ClientPort > 0 {
+				probeHost = strings.TrimSpace(ep.ClientHost)
+				probePort = ep.ClientPort
+				break
+			}
+		}
+	}
 	return PublicNode{
 		ID:                n.ID,
 		NodeUID:           n.NodeUID,
@@ -618,8 +639,8 @@ func toPublicNode(n *model.Node, groupName string) PublicNode {
 		RouteType:         n.RouteType,
 		UDPFullCone:       n.UDPFullCone,
 		SceneTags:         splitTags(n.SceneTags),
-		ProbeHost:         n.Host,
-		ProbePort:         n.ProbePort,
+		ProbeHost:         probeHost,
+		ProbePort:         probePort,
 		TrafficMultiplier: n.TrafficMultiplier,
 		HealthScore:       n.HealthScore,
 		LoadPercent:       n.LoadPercent,

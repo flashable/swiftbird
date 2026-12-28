@@ -108,6 +108,10 @@ type ProtocolEndpoint struct {
 	CDNHost        string `json:"cdn_host,omitempty"`
 	ObfsPassword   string `json:"obfs_password,omitempty"`
 	Insecure       bool   `json:"insecure,omitempty"`
+	// Optional client-side entry override (e.g. APAC CN2 relay forwarding to backend exit).
+	// Ignored by node-agent so the backend node keeps listening on its native Port.
+	ClientHost string `json:"client_host,omitempty"`
+	ClientPort int    `json:"client_port,omitempty"`
 }
 
 func SeedDefaults(db *gorm.DB, cfg *config.Config) error {
