@@ -1,6 +1,6 @@
 #define MyAppName "飞羽加速"
 #define MyAppFullName "飞羽加速 SwiftBird"
-#define MyAppVersion "1.0.11"
+#define MyAppVersion "1.0.12"
 #define MyAppPublisher "飞羽加速 SwiftBird"
 #define MyAppExeName "SwiftBird.exe"
 #define ReleaseDir "..\..\apps\client-flutter\build\windows\x64\runner\Release"

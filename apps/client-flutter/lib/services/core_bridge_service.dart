@@ -249,7 +249,7 @@ class CoreBridgeService {
               'envelope': acquired.envelope.toJson(),
             }),
           )
-          .timeout(const Duration(seconds: 12));
+          .timeout(const Duration(seconds: 20));
       if (resp.statusCode == 200) {
         final body = jsonDecode(resp.body) as Map<String, dynamic>;
         final eng = (body['engine_state'] as String?) ?? 'ipc_service';

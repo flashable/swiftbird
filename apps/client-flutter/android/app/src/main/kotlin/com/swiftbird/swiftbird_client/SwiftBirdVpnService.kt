@@ -124,8 +124,8 @@ class SwiftBirdVpnService : VpnService() {
                 return
             }
 
-            // 2. Wait up to 6s for local mixed proxy port 17890 to become ready
-            if (!waitForLocalPort(LOCAL_MIXED_PORT, 6000)) {
+            // 2. Wait up to 15s for local mixed proxy port 17890 to become ready (covers cold-start rule-set fetch)
+            if (!waitForLocalPort(LOCAL_MIXED_PORT, 15000)) {
                 Log.e(TAG, "sing-box failed to open 127.0.0.1:$LOCAL_MIXED_PORT in time")
                 stopTunnelLocked()
                 stopSelf()

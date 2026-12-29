@@ -50,8 +50,8 @@ class UpdateInstallResult {
 /// seamless overwrite install on Windows and macOS.
 class AppUpdater {
   static const _channel = MethodChannel('com.swiftbird.vpn/native');
-  static const fallbackVersionName = '1.0.11';
-  static const fallbackVersionCode = 111;
+  static const fallbackVersionName = '1.0.12';
+  static const fallbackVersionCode = 113;
   static const _chunkConcurrency = 4;
   static const _minChunkedBytes = 2 * 1024 * 1024;
   static const _userAgent = 'SwiftBird-Updater/1.0';

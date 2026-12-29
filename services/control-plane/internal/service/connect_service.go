@@ -249,7 +249,7 @@ func (s *ConnectService) AcquireConnection(ctx context.Context, userID uint, req
 	}
 	sort.Slice(endpoints, func(i, j int) bool { return endpoints[i].Priority < endpoints[j].Priority })
 
-	singboxPayload, err := buildSingBoxClientConfig(node, endpoints, ephemeralUUID, ephemeralPass, routingMode, proxyMode, mixedPort)
+	singboxPayload, err := buildSingBoxClientConfigForPlatform(node, endpoints, ephemeralUUID, ephemeralPass, routingMode, proxyMode, mixedPort, req.Platform)
 	if err != nil {
 		return nil, err
 	}
@@ -368,12 +368,22 @@ func (s *ConnectService) resolveTargetNode(nodeUID, sceneTag string) (*model.Nod
 	return &node, group.Name, nil
 }
 
-// buildSingBoxClientConfig builds a clean sing-box 1.11+ JSON configuration with multi-protocol failover.
+// buildSingBoxClientConfig builds a clean sing-box 1.14+ JSON configuration with multi-protocol failover.
 func buildSingBoxClientConfig(
 	node *model.Node,
 	endpoints []store.ProtocolEndpoint,
 	ephemeralUUID, ephemeralPass, routingMode, proxyMode string,
 	mixedPort int,
+) ([]byte, error) {
+	return buildSingBoxClientConfigForPlatform(node, endpoints, ephemeralUUID, ephemeralPass, routingMode, proxyMode, mixedPort, "")
+}
+
+func buildSingBoxClientConfigForPlatform(
+	node *model.Node,
+	endpoints []store.ProtocolEndpoint,
+	ephemeralUUID, ephemeralPass, routingMode, proxyMode string,
+	mixedPort int,
+	platform string,
 ) ([]byte, error) {
 	inbounds := []map[string]any{
 		{
@@ -384,16 +394,20 @@ func buildSingBoxClientConfig(
 		},
 	}
 	if proxyMode == "tun" {
-		inbounds = append(inbounds, map[string]any{
+		tunInbound := map[string]any{
 			"type":                  "tun",
 			"tag":                   "tun-in",
-			"interface_name":        "swiftbird0",
 			"address":               []string{"172.19.0.1/30", "fdfe:dcba:9876::1/126"},
 			"auto_route":            true,
 			"strict_route":          true,
 			"route_exclude_address": []string{"43.131.56.208/32"},
 			"stack":                 "mixed",
-		})
+		}
+		// macOS/iOS BSD utun devices require kernel-assigned utunN names; fixed non-utun names fail on macOS.
+		if !strings.EqualFold(platform, "macos") && !strings.EqualFold(platform, "ios") {
+			tunInbound["interface_name"] = "swiftbird0"
+		}
+		inbounds = append(inbounds, tunInbound)
 	}
 
 	outbounds := make([]map[string]any, 0, len(endpoints)+4)
@@ -511,34 +525,48 @@ func buildSingBoxClientConfig(
 		{"action": "sniff"},
 		{"protocol": "dns", "action": "hijack-dns"},
 		{"ip_is_private": true, "outbound": "direct"},
+		{"ip_cidr": []string{"43.131.56.208/32"}, "outbound": "direct"},
 	}
 	dnsRules := []map[string]any{}
 	routeRuleSets := []map[string]any{}
 	if routingMode == "smart" {
 		cnDirectDomains := []string{
 			".cn", "qq.com", "weixin.qq.com", "wechat.com", "gtimg.com", "qpic.cn", "qlogo.cn",
-			"baidu.com", "bdstatic.com", "bdimg.com", "taobao.com", "tmall.com", "alicdn.com",
-			"alipay.com", "aliyun.com", "alibaba.com", "1688.com", "jd.com", "360buyimg.com",
+			"baidu.com", "bdstatic.com", "bdimg.com", "baidubce.com", "taobao.com", "tmall.com", "alicdn.com",
+			"alipay.com", "aliyun.com", "aliyuncs.com", "alibaba.com", "1688.com", "jd.com", "360buyimg.com",
 			"bilibili.com", "bilivideo.com", "hdslb.com", "douyin.com", "toutiao.com",
-			"ixigua.com", "snssdk.com", "xiaohongshu.com", "xhscdn.com", "meituan.com",
-			"dianping.com", "pinduoduo.com", "yangkeduo.com", "zhihu.com", "zhimg.com",
-			"weibo.com", "sina.com.cn", "163.com", "126.com", "netease.com", "iqiyi.com",
-			"youku.com", "mgtv.com", "kuaishou.com", "amap.com", "autonavi.com", "ctrip.com",
-			"didichuxing.com", "sf-express.com", "mi.com", "xiaomi.com", "huawei.com",
-			"apple.com.cn", "icloud.com.cn", "sogou.com", "sohu.com", "csdn.net", "gitee.com",
-			"douban.com", "cmbchina.com", "icbc.com.cn", "ccb.com", "abchina.com", "boc.cn",
+			"ixigua.com", "snssdk.com", "bytedance.com", "byteimg.com", "doubao.com",
+			"xiaohongshu.com", "xhscdn.com", "meituan.com", "dianping.com", "pinduoduo.com",
+			"yangkeduo.com", "zhihu.com", "zhimg.com", "weibo.com", "sina.com.cn",
+			"163.com", "126.com", "netease.com", "iqiyi.com", "youku.com", "mgtv.com",
+			"kuaishou.com", "amap.com", "autonavi.com", "ctrip.com", "didichuxing.com",
+			"sf-express.com", "mi.com", "xiaomi.com", "huawei.com", "huaweicloud.com",
+			"qcloud.com", "myqcloud.com", "volcengine.com", "deepseek.com", "dingtalk.com",
+			"apple.com.cn", "icloud.com.cn", "cn.bing.com", "sogou.com", "sohu.com",
+			"csdn.net", "gitee.com", "douban.com", "eastmoney.com",
+			"ipip.net", "cip.cc", "ip138.com", "3322.net",
+			"cmbchina.com", "icbc.com.cn", "ccb.com", "abchina.com", "boc.cn",
 			"bankcomm.com", "unionpay.com",
 		}
-		// Match non-China services FIRST so overseas apps & APIs ALWAYS exit via the selected node IP.
+		// 1. Match China domains & geosite-cn BEFORE geosite-geolocation-!cn so 500+ CN-specific
+		//    subdomains (Apple/Microsoft/Aliyun/Bing/Steam CN) are never shadowed to proxy.
+		// 2. Match geosite-geolocation-!cn straight to proxy with zero local DNS lookup.
+		// 3. For all remaining unlisted domains, resolve via smart DNS (local-dns validated by
+		//    geoip-cn, falling back to remote-dns for non-CN/poisoned IPs) and then route CN IPs direct.
 		routeRules = append(routeRules,
-			map[string]any{"rule_set": "geosite-geolocation-!cn", "outbound": "proxy"},
 			map[string]any{"domain_suffix": cnDirectDomains, "outbound": "direct"},
-			map[string]any{"rule_set": []string{"geosite-cn", "geoip-cn"}, "outbound": "direct"},
+			map[string]any{"rule_set": "geosite-cn", "outbound": "direct"},
+			map[string]any{"rule_set": "geosite-geolocation-!cn", "outbound": "proxy"},
+			map[string]any{"action": "resolve", "strategy": "ipv4_only"},
+			map[string]any{"ip_is_private": true, "outbound": "direct"},
+			map[string]any{"rule_set": "geoip-cn", "outbound": "direct"},
 		)
 		dnsRules = append(dnsRules,
-			map[string]any{"rule_set": "geosite-geolocation-!cn", "server": "remote-dns"},
 			map[string]any{"domain_suffix": cnDirectDomains, "server": "local-dns"},
 			map[string]any{"rule_set": "geosite-cn", "server": "local-dns"},
+			map[string]any{"rule_set": "geosite-geolocation-!cn", "server": "remote-dns"},
+			map[string]any{"action": "evaluate", "server": "local-dns"},
+			map[string]any{"match_response": true, "rule_set": "geoip-cn", "action": "respond"},
 		)
 		routeRuleSets = append(routeRuleSets,
 			map[string]any{
@@ -599,6 +627,8 @@ func buildSingBoxClientConfig(
 		"route":     routeBlock,
 	}
 	if routingMode == "smart" {
+		// Leave detour unset on direct-http: sing-box 1.14+ defaults http_clients to direct
+		// and fatals at runtime with "detour to an empty direct outbound makes no sense" if set.
 		cfg["http_clients"] = []map[string]any{
 			{
 				"tag": "direct-http",

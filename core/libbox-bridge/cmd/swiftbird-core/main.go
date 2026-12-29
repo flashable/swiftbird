@@ -179,7 +179,7 @@ func (m *CoreManager) StartFromEnvelope(env *envelope.Envelope, clientPrivB64, s
 		go func() { exited <- cmd.Wait() }()
 
 		ready := false
-		deadline := time.Now().Add(4 * time.Second)
+		deadline := time.Now().Add(15 * time.Second)
 		for time.Now().Before(deadline) {
 			select {
 			case err := <-exited:
