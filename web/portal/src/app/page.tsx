@@ -869,25 +869,20 @@ export default function HomePage() {
                       <div className="dl-changelog">
                         {meta.key === 'ios' && !rel
                           ? locale === 'zh'
-                            ? '基于 Apple Network Extension 与低内存内核，点下方查看 TestFlight 安装方法。'
-                            : 'Apple Network Extension + low-memory core. Click below for TestFlight install steps.'
+                            ? '基于 Apple Network Extension 与低内存内核。'
+                            : 'Apple Network Extension + low-memory core.'
                           : localizeReleaseChangelog(rel, locale)}
                       </div>
 
                       {meta.key === 'ios' ? (
-                        <>
-                          <button
-                            type="button"
-                            className={`btn btn-sm btn-full ${isRec ? 'btn-primary' : ''}`}
-                            onClick={() => setIosModalOpen(true)}
-                          >
-                            <DownloadIcon size={14} />
-                            <span>{meta.ctaLabel}</span>
-                          </button>
-                          <Link href="/download/ios" className="btn btn-sm btn-full">
-                            <span>{locale === 'zh' ? '查看 TestFlight 安装教程' : 'TestFlight Install Guide'}</span>
-                          </Link>
-                        </>
+                        <button
+                          type="button"
+                          className={`btn btn-sm btn-full ${isRec ? 'btn-primary' : ''}`}
+                          onClick={() => setIosModalOpen(true)}
+                        >
+                          <DownloadIcon size={14} />
+                          <span>{meta.ctaLabel}</span>
+                        </button>
                       ) : meta.key === 'macos' &&
                       rel?.arch === 'arm64' &&
                       rel.download_url?.includes('-arm64.dmg') ? (
