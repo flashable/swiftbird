@@ -42,6 +42,7 @@ import {
   TelegramIcon,
   ZapIcon,
 } from '../components/Icons';
+import { IosDownloadModal } from '../components/IosDownloadModal';
 
 function resolveApiBase(): string {
   const configured = (process.env.NEXT_PUBLIC_API_BASE || '').trim();
@@ -181,6 +182,7 @@ export default function HomePage() {
   const [deviceInfo, setDeviceInfo] = useState<LocalDeviceInfo>({ os: 'windows', arch: 'unknown' });
   const [menuOpen, setMenuOpen] = useState(false);
   const [verifyOpen, setVerifyOpen] = useState(false);
+  const [iosModalOpen, setIosModalOpen] = useState(false);
   const [noticeDismissed, setNoticeDismissed] = useState(false);
   const [openFaq, setOpenFaq] = useState<number>(0);
   const [scrolled, setScrolled] = useState(false);
@@ -334,14 +336,14 @@ export default function HomePage() {
     [showToast, t.verifyModal.copiedCmd],
   );
 
-  // Strictly show ONLY the latest published installer per platform once loaded
+  // Always keep iOS visible with TestFlight guidance alongside published platforms
   const hasReleasesLoaded = !loading && !loadError;
   const liveDownloads = t.download.platforms
     .map((meta) => ({
       meta,
       rel: releases.find((r) => r.platform === meta.key),
     }))
-    .filter((item) => !hasReleasesLoaded || Boolean(item.rel));
+    .filter((item) => !hasReleasesLoaded || Boolean(item.rel) || item.meta.key === 'ios');
 
   const detectedMeta =
     t.download.platforms.find((p) => p.key === detectedOS) || t.download.platforms[0];
@@ -854,17 +856,39 @@ export default function HomePage() {
                       </div>
 
                       <div className="dl-meta">
-                        <span className="mono dl-version">v{rel?.version || '1.0.0'}</span>
+                        <span className="mono dl-version">
+                          v{rel?.version || (meta.key === 'ios' ? '1.0.11' : '1.0.0')}
+                        </span>
                         <span className="mono dl-size">
-                          {formatFileSize(rel?.file_size_bytes, locale)}
+                          {meta.key === 'ios'
+                            ? locale === 'zh' ? 'TestFlight 分发' : 'TestFlight'
+                            : formatFileSize(rel?.file_size_bytes, locale)}
                         </span>
                       </div>
 
                       <div className="dl-changelog">
-                        {localizeReleaseChangelog(rel, locale)}
+                        {meta.key === 'ios' && !rel
+                          ? locale === 'zh'
+                            ? '基于 Apple Network Extension 与低内存内核，点下方查看 TestFlight 安装方法。'
+                            : 'Apple Network Extension + low-memory core. Click below for TestFlight install steps.'
+                          : localizeReleaseChangelog(rel, locale)}
                       </div>
 
-                      {meta.key === 'macos' &&
+                      {meta.key === 'ios' ? (
+                        <>
+                          <button
+                            type="button"
+                            className={`btn btn-sm btn-full ${isRec ? 'btn-primary' : ''}`}
+                            onClick={() => setIosModalOpen(true)}
+                          >
+                            <DownloadIcon size={14} />
+                            <span>{meta.ctaLabel}</span>
+                          </button>
+                          <Link href="/download/ios" className="btn btn-sm btn-full">
+                            <span>{locale === 'zh' ? '查看 TestFlight 安装教程' : 'TestFlight Install Guide'}</span>
+                          </Link>
+                        </>
+                      ) : meta.key === 'macos' &&
                       rel?.arch === 'arm64' &&
                       rel.download_url?.includes('-arm64.dmg') ? (
                         <>
@@ -1208,6 +1232,14 @@ export default function HomePage() {
           </div>
         </div>
       )}
+
+      <IosDownloadModal
+        open={iosModalOpen}
+        locale={locale}
+        version={releases.find((r) => r.platform === 'ios')?.version || '1.0.11'}
+        releaseUrl={releases.find((r) => r.platform === 'ios')?.download_url}
+        onClose={() => setIosModalOpen(false)}
+      />
 
       {toast && (
         <div className="toast" role="status" aria-live="polite">

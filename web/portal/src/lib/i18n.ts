@@ -227,7 +227,7 @@ export const DICT: Record<Locale, PortalDictionary> = {
         { key: 'windows', label: 'Windows', shortDesc: 'Windows 10 / 11 (64位)', ctaLabel: '下载 .exe' },
         { key: 'macos', label: 'macOS', shortDesc: 'Apple Silicon / Intel 通用', ctaLabel: '下载 .dmg' },
         { key: 'android', label: 'Android', shortDesc: 'Android 7.0+ (ARM64)', ctaLabel: '下载 APK' },
-        { key: 'ios', label: 'iOS / iPadOS', shortDesc: 'iOS 15.0 及以上', ctaLabel: '前往 App Store' },
+        { key: 'ios', label: 'iOS / iPadOS', shortDesc: 'iOS 15.0+ · TestFlight 公测版', ctaLabel: '获取 iOS 版' },
         { key: 'harmony', label: '鸿蒙 NEXT', shortDesc: 'HarmonyOS NEXT 5.0+', ctaLabel: '获取鸿蒙版' },
       ],
     },
@@ -253,7 +253,11 @@ export const DICT: Record<Locale, PortalDictionary> = {
           tip: '安装 APK 时，按系统提示临时允许当前浏览器或文件管理器安装。',
         },
         {
-          os: 'iOS / 鸿蒙 NEXT',
+          os: 'iOS (TestFlight)',
+          tip: '在 App Store 安装苹果官方 TestFlight，通过测试邀请链接或兑换码接受安装，无需自签。',
+        },
+        {
+          os: '鸿蒙 NEXT',
           tip: '通过商店或签名通道安装，系统会自动校验签名。',
         },
       ],
@@ -413,7 +417,7 @@ export const DICT: Record<Locale, PortalDictionary> = {
         { key: 'windows', label: 'Windows', shortDesc: 'Windows 10 / 11 (64-bit)', ctaLabel: 'Download .exe' },
         { key: 'macos', label: 'macOS', shortDesc: 'Apple Silicon & Intel', ctaLabel: 'Download .dmg' },
         { key: 'android', label: 'Android', shortDesc: 'Android 7.0+ (ARM64)', ctaLabel: 'Download APK' },
-        { key: 'ios', label: 'iOS / iPadOS', shortDesc: 'iOS 15.0 or later', ctaLabel: 'App Store' },
+        { key: 'ios', label: 'iOS / iPadOS', shortDesc: 'iOS 15.0+ · TestFlight Beta', ctaLabel: 'Get for iOS' },
         { key: 'harmony', label: 'HarmonyOS', shortDesc: 'HarmonyOS NEXT 5.0+', ctaLabel: 'Get HarmonyOS' },
       ],
     },
@@ -439,7 +443,11 @@ export const DICT: Record<Locale, PortalDictionary> = {
           tip: 'Allow your browser or file manager to install this APK when prompted.',
         },
         {
-          os: 'iOS / HarmonyOS NEXT',
+          os: 'iOS (TestFlight)',
+          tip: 'Install Apple TestFlight from the App Store and join via the official invite link or redeem code.',
+        },
+        {
+          os: 'HarmonyOS NEXT',
           tip: 'Installed through signed store channels with automatic OS verification.',
         },
       ],
