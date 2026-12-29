@@ -5,7 +5,7 @@ import Link from 'next/link';
 import type { Locale } from '../lib/i18n';
 import { ArrowRightIcon, CloseIcon, PlatformIcon } from './Icons';
 
-export const IOS_TESTFLIGHT_PUBLIC_URL = (process.env.NEXT_PUBLIC_IOS_TESTFLIGHT_URL || '').trim();
+export const IOS_TESTFLIGHT_PUBLIC_URL = (process.env.NEXT_PUBLIC_IOS_TESTFLIGHT_URL || 'https://testflight.apple.com/join/Zu5eeU9V').trim();
 export const IOS_APP_STORE_URL = (process.env.NEXT_PUBLIC_IOS_APP_STORE_URL || '').trim();
 export const IOS_GITHUB_RELEASE_URL = 'https://github.com/flashable/swiftbird/releases/tag/v1.0.11';
 
