@@ -2125,7 +2125,74 @@ button {
 }
 
 .ios-modal-simple {
-  max-width: 420px;
+  max-width: 540px;
+}
+
+.ios-two-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  text-align: left;
+}
+
+.ios-step-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 16px 18px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.ios-step-card.recommended {
+  border-color: rgba(0, 200, 245, 0.42);
+  background: linear-gradient(180deg, rgba(0, 200, 245, 0.08) 0%, rgba(19, 30, 53, 0.96) 100%);
+}
+
+.ios-step-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 15px;
+  color: var(--text);
+}
+
+.ios-step-desc {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--muted);
+}
+
+.ios-step2-body {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+}
+
+.ios-step2-text {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: 1;
+  min-width: 0;
+}
+
+.ios-qr-frame-sm {
+  padding: 8px;
+  border-radius: 12px;
+  flex-shrink: 0;
+}
+
+@media (max-width: 560px) {
+  .ios-step2-body {
+    flex-direction: column;
+    align-items: flex-start;
+  }
 }
 
 .ios-qr-panel {

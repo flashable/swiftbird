@@ -8,7 +8,7 @@ import { usePortalLocale } from '../lib/useLocale';
 import { SiteHeader } from './SiteHeader';
 import { SiteFooter } from './SiteFooter';
 import { ArrowRightIcon, CheckIcon, CopyIcon, PlatformIcon } from './Icons';
-import { resolveTestFlightUrl } from './IosDownloadModal';
+import { APPLE_TESTFLIGHT_APP_STORE_URL, resolveTestFlightUrl } from './IosDownloadModal';
 
 function resolveApiBase(): string {
   const configured = (process.env.NEXT_PUBLIC_API_BASE || '').trim();
@@ -69,14 +69,14 @@ export function IosDownloadClient() {
 
       <main className="subpage-main">
         <div className="wrap subpage-narrow">
-          <div className="card subpage-card" style={{ textAlign: 'center' }}>
-            <div className="dl-subpage-hero" style={{ justifyContent: 'center' }}>
+          <div className="card subpage-card">
+            <div className="dl-subpage-hero" style={{ marginBottom: 22 }}>
               <span className="platform-icon-box dl-subpage-icon">
                 <PlatformIcon platform="ios" size={26} />
               </span>
-              <div style={{ textAlign: 'left' }}>
+              <div>
                 <h1 className="subpage-title" style={{ fontSize: 'clamp(22px, 3.2vw, 30px)', marginBottom: 4 }}>
-                  {zh ? '飞羽加速 iOS 版' : 'SwiftBird for iOS'}
+                  {zh ? 'iOS 安装飞羽加速（2 步）' : 'Install SwiftBird on iOS (2 Steps)'}
                 </h1>
                 <div style={{ fontSize: 13, color: 'var(--muted)' }}>
                   {`v${versionLabel} · iOS 15.0+ · TestFlight`}
@@ -84,36 +84,68 @@ export function IosDownloadClient() {
               </div>
             </div>
 
-            <div className="ios-qr-panel">
-              <div className="ios-qr-frame">
-                <img
-                  src="/testflight-qr.svg"
-                  alt={zh ? 'TestFlight 安装二维码' : 'TestFlight install QR code'}
-                  width={200}
-                  height={200}
-                />
-              </div>
-              <ol className="ios-steps-simple">
-                <li>{zh ? '先在 App Store 装好官方「TestFlight」' : 'Install Apple TestFlight from the App Store'}</li>
-                <li>{zh ? '用 iPhone 扫码或点下方按钮，接受并安装' : 'Scan with iPhone or tap below, then Accept → Install'}</li>
-              </ol>
-              <div className="ios-qr-actions">
-                <a href={tfUrl} target="_blank" rel="noreferrer" className="btn btn-primary">
-                  <span>{zh ? '前往 TestFlight 安装' : 'Open in TestFlight'}</span>
-                  <ArrowRightIcon size={14} />
-                </a>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => {
-                    void navigator.clipboard.writeText(tfUrl);
-                    setCopied(true);
-                    setTimeout(() => setCopied(false), 2000);
-                  }}
+            <div className="ios-two-steps">
+              <div className="ios-step-card">
+                <div className="ios-step-head">
+                  <span className="badge badge-accent">{zh ? '第一步' : 'Step 1'}</span>
+                  <strong>{zh ? '检查是否已安装 TestFlight' : 'Check if TestFlight is installed'}</strong>
+                </div>
+                <p className="ios-step-desc">
+                  {zh
+                    ? '看看手机桌面有没有蓝底螺旋桨图标的「TestFlight」。没有的话，打开 App Store 搜索「TestFlight」下载安装。'
+                    : 'Look for Apple’s TestFlight app on your iPhone. If missing, download it from the App Store first.'}
+                </p>
+                <a
+                  href={zh ? 'https://apps.apple.com/cn/app/testflight/id899247664' : APPLE_TESTFLIGHT_APP_STORE_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="btn btn-sm"
                 >
-                  {copied ? <CheckIcon size={14} /> : <CopyIcon size={14} />}
-                  <span>{copied ? (zh ? '已复制链接' : 'Copied') : (zh ? '复制链接' : 'Copy link')}</span>
-                </button>
+                  <span>{zh ? '前往 App Store 下载 TestFlight' : 'Get TestFlight on App Store'}</span>
+                  <ArrowRightIcon size={13} />
+                </a>
+              </div>
+
+              <div className="ios-step-card recommended">
+                <div className="ios-step-head">
+                  <span className="badge badge-ok">{zh ? '第二步' : 'Step 2'}</span>
+                  <strong>{zh ? '在 TestFlight 中安装飞羽加速' : 'Install SwiftBird in TestFlight'}</strong>
+                </div>
+                <div className="ios-step2-body">
+                  <div className="ios-qr-frame ios-qr-frame-sm">
+                    <img
+                      src="/testflight-qr.svg"
+                      alt={zh ? 'TestFlight 安装二维码' : 'TestFlight install QR code'}
+                      width={160}
+                      height={160}
+                    />
+                  </div>
+                  <div className="ios-step2-text">
+                    <p className="ios-step-desc">
+                      {zh
+                        ? '用 iPhone 扫码或点下方按钮打开链接，会自动跳进 TestFlight，点击「接受 → 安装」即可使用。'
+                        : 'Scan with your iPhone camera or tap below to open TestFlight, then tap Accept → Install.'}
+                    </p>
+                    <div className="ios-qr-actions" style={{ justifyContent: 'flex-start' }}>
+                      <a href={tfUrl} target="_blank" rel="noreferrer" className="btn btn-primary">
+                        <span>{zh ? '在 TestFlight 中打开' : 'Open in TestFlight'}</span>
+                        <ArrowRightIcon size={14} />
+                      </a>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => {
+                          void navigator.clipboard.writeText(tfUrl);
+                          setCopied(true);
+                          setTimeout(() => setCopied(false), 2000);
+                        }}
+                      >
+                        {copied ? <CheckIcon size={14} /> : <CopyIcon size={14} />}
+                        <span>{copied ? (zh ? '已复制链接' : 'Copied') : (zh ? '复制链接' : 'Copy link')}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
